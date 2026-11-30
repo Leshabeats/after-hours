@@ -166,7 +166,10 @@ of prose and five checklist items, excluding fenced code and log blocks.
 Assigned issues and issues with a detected open
 or merged closing PR are excluded. PR checks are bounded and incomplete PR
 connections do not nominate a task. Each world publishes at most two suggestions
-per project. A failed issue batch preserves the previous snapshot.
+per project. A repository-level GraphQL `NOT_FOUND` for a null alias queues a
+stable-ID check in the checkpoint before publication. An unavailable repository
+is excluded, and a renamed repository gets a fresh issue query. A failed
+identity check or any other issue-batch error preserves the previous snapshot.
 
 The catalog links to the last checked issues for up to 48 hours. «Как повезёт»
 and MCP pick from the same references and also check on GitHub that a recommended

@@ -11,6 +11,7 @@ import {
   createPostgresDiscovery,
   DiscoveryLeaseLostError,
 } from "./store.ts";
+import type { DiscoveryStore } from "./types.ts";
 
 const NOW = Date.UTC(2026, 10, 27, 12);
 const raw = (id: number, spdx?: string) => ({
@@ -36,6 +37,30 @@ function stored(id: number, stars = 11) {
     countsSource: "repository" as const,
     firstSeenAt: NOW,
     stars,
+  };
+}
+
+function indexedRepository(id: number, name: string, issueNumber: number) {
+  return {
+    databaseId: id,
+    nameWithOwner: `browser/${name}`,
+    isPrivate: false,
+    visibility: "PUBLIC",
+    isArchived: false,
+    issues: {
+      nodes: [
+        {
+          number: issueNumber,
+          title: "Fix the browser permission test",
+          body: "Steps to reproduce: open browser/tests/permissions.html and compare the expected and actual results.",
+          state: "OPEN",
+          updatedAt: new Date(NOW - 1000).toISOString(),
+          assignees: { totalCount: 0 },
+          labels: { nodes: [] },
+          closedByPullRequestsReferences: { nodes: [], pageInfo: { hasNextPage: false } },
+        },
+      ],
+    },
   };
 }
 
@@ -99,27 +124,7 @@ it("publishes the scoped Web feed only after licensing and stable-ID rechecks", 
         return Response.json(
           {
             data: {
-              r0: {
-                databaseId: 1,
-                nameWithOwner: "browser/browser-tests-1",
-                isPrivate: false,
-                visibility: "PUBLIC",
-                isArchived: false,
-                issues: {
-                  nodes: [
-                    {
-                      number: 7,
-                      title: "Fix the browser permission test",
-                      body: "Steps to reproduce: open browser/tests/permissions.html and compare the expected and actual results.",
-                      state: "OPEN",
-                      updatedAt: new Date(NOW - 1000).toISOString(),
-                      assignees: { totalCount: 0 },
-                      labels: { nodes: [] },
-                      closedByPullRequestsReferences: { nodes: [], pageInfo: { hasNextPage: false } },
-                    },
-                  ],
-                },
-              },
+              r0: indexedRepository(1, "browser-tests-1", 7),
             },
           },
           { headers: quota(1000, 997) },
@@ -173,6 +178,115 @@ it("publishes the scoped Web feed only after licensing and stable-ID rechecks", 
   assert.equal(paused.githubUsage.graphql.rateLimit?.remaining, 0);
   assert.deepEqual(await store.snapshot(), result);
 });
+
+async function recoverMissingIssueRepositories(store: DiscoveryStore) {
+  const repositories = [stored(1), stored(2), stored(3)];
+  const previous = buildSnapshot(repositories, [], NOW, "web");
+  const publishedLease = await store.acquire(NOW, DAY);
+  assert.ok(publishedLease);
+  await store.save(publishedLease, NOW, DAY, repositories, null);
+  await store.publish(publishedLease, NOW, previous);
+
+  let time = NOW + 1_000;
+  const lease = await store.acquire(time, DAY);
+  assert.ok(lease);
+  await store.save(lease, time, DAY, [], {
+    version: 8,
+    scanId: "11111111-1111-4111-8111-111111111111",
+    startedAt: time,
+    index: 0,
+    phase: "identity",
+    ids: [],
+    admissions: {},
+    identityIds: repositories.map(({ id }) => id),
+    tasks: [
+      {
+        kind: "issues",
+        repositories: repositories.map(({ id, owner, repo }) => ({ id, owner, repo })),
+      },
+    ],
+  });
+  await store.release(lease, time, "fixture paused before the issue batch");
+
+  const requests: string[] = [];
+  let githubDown = true;
+  const options = {
+    world: "web" as const,
+    collectIssues: true,
+    store,
+    now: () => time,
+    sleep: async (ms: number) => {
+      time += ms;
+    },
+    fetchImpl: async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      requests.push(path);
+      if (path === "/repositories/1") {
+        return new Response(null, { status: githubDown ? 503 : 404 });
+      }
+      if (path === "/repositories/2") {
+        return Response.json({ ...raw(2, "MIT"), name: "renamed" });
+      }
+      if (path === "/graphql") {
+        const query = String(init?.body);
+        if (query.includes("browser-tests-1")) {
+          return Response.json({
+            data: { r0: null, r1: null, r2: indexedRepository(3, "browser-tests-3", 7) },
+            errors: [
+              { type: "NOT_FOUND", path: ["r0"] },
+              { type: "NOT_FOUND", path: ["r1"] },
+            ],
+          });
+        }
+        assert.match(query, /renamed/);
+        return Response.json({ data: { r0: indexedRepository(2, "renamed", 8) } });
+      }
+      return new Response(null, { status: 500 });
+    },
+  };
+
+  const partial = await collectDiscovery({ ...options, maxRequests: 1 });
+  assert.equal(partial.status, "partial");
+  assert.deepEqual(requests, ["/graphql"]);
+  assert.deepEqual(await store.snapshot(), previous);
+
+  const paused = await collectDiscovery(options);
+  assert.equal(paused.status, "paused");
+  assert.deepEqual(requests, ["/graphql", "/repositories/1"]);
+  assert.deepEqual(await store.snapshot(), previous);
+
+  assert.ok(paused.retryAt);
+  time = paused.retryAt;
+  githubDown = false;
+  const next = await collectDiscovery(options);
+  assert.equal(next.status, "published");
+  assert.deepEqual(requests, [
+    "/graphql",
+    "/repositories/1",
+    "/repositories/1",
+    "/repositories/2",
+    "/graphql",
+  ]);
+  const snapshot = await store.snapshot();
+  assert.ok(snapshot?.issuesIndexed);
+  const renamed = (await store.repositories()).find(({ id }) => id === "2");
+  assert.equal(renamed?.countsObservedAt, NOW);
+  assert.deepEqual(
+    snapshot.cards.map(({ id, repo, issues }) => [id, repo, issues?.map(({ number }) => number)]),
+    [
+      ["2", "renamed", [8]],
+      ["3", "browser-tests-3", [7]],
+    ],
+  );
+}
+
+it("revalidates missing issue aliases by stable ID across checkpoint resumes", async () =>
+  recoverMissingIssueRepositories(createMemoryDiscovery()));
+
+postgresTest(
+  "postgres: recovers missing issue aliases while retaining the published snapshot on failure",
+  (pool) => recoverMissingIssueRepositories(createPostgresDiscovery(pool, "web")),
+);
 
 postgresTest(
   "world leases, baselines and snapshots are separate while explicit privacy revocation is shared",

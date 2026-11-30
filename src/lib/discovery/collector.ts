@@ -537,7 +537,24 @@ export async function collectDiscovery(options: CollectorOptions): Promise<Colle
           } else if (task.kind === "issues") {
             const payload = await request("/graphql", false, 0, issueIndexQuery(task.repositories));
             const checkedAt = now();
-            for (const entry of parseIssueIndex(payload, task.repositories, checkedAt)) {
+            const entries = parseIssueIndex(payload, task.repositories, checkedAt);
+            const rechecks = entries.flatMap(({ revalidate }) => (revalidate ? [revalidate] : []));
+            if (rechecks.length) {
+              // Persist the next stable-ID requests with the completed issue batch. A
+              // resume must pick up those checks instead of retrying the stale slugs.
+              const ids = new Set(rechecks.map(({ id }) => id));
+              cp.identityIds = cp.identityIds.filter((id) => !ids.has(id));
+              cp.tasks.splice(
+                cp.index + 1,
+                0,
+                ...rechecks.map((reference) => ({
+                  kind: "repo" as const,
+                  ...reference,
+                  preserveCounts: true,
+                })),
+              );
+            }
+            for (const entry of entries) {
               if (entry.issues === null) {
                 const previous = repos.get(entry.id);
                 if (previous) observations.push(unavailable(previous, checkedAt));

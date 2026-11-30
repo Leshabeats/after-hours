@@ -91,3 +91,26 @@ it("does not attach issue text from a private repository or a reused slug", () =
     assert.deepEqual(result[0].issues, metadata.databaseId === 99 ? null : []);
   }
 });
+
+it("accepts only a root NOT_FOUND for a requested null repository alias", () => {
+  const healthy = { ...repository, issues: { nodes: [issue] } };
+  const missing = { id: "100", owner: "example", repo: "missing" };
+  const error = { type: "NOT_FOUND", path: ["r1"] };
+  const data = { r0: healthy, r1: null };
+  const index = parseIssueIndex({ data, errors: [error] }, [repo, missing], checkedAt);
+  assert.deepEqual(
+    index[0].issues?.map(({ number }) => number),
+    [1],
+  );
+  assert.deepEqual(index[1].issues, []);
+
+  for (const payload of [
+    { data, errors: [{ ...error, type: "INTERNAL" }] },
+    { data, errors: [{ ...error, path: ["r1", "issues"] }] },
+    { data: { ...data, unexpected: null }, errors: [{ ...error, path: ["unexpected"] }] },
+    { data, errors: [{ ...error, path: ["r0"] }] },
+    { data: { r0: healthy }, errors: [error] },
+  ]) {
+    assert.throws(() => parseIssueIndex(payload, [repo, missing], checkedAt));
+  }
+});
