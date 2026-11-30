@@ -39,7 +39,10 @@ const repository = z.object({
 
 const graph = z.object({
   data: z.record(z.string(), repository.nullable()),
-  errors: z.array(z.unknown()).max(0).optional(),
+  errors: z
+    .array(z.object({ type: z.literal("NOT_FOUND"), path: z.tuple([z.string()]) }))
+    .max(ISSUE_BATCH_SIZE)
+    .optional(),
 });
 
 export const issueRepositorySchema = z.object({
@@ -149,12 +152,20 @@ export function describeResearchIssue(
 }
 
 export function parseIssueIndex(raw: unknown, repositories: IssueRepository[], checkedAt: number) {
-  const { data } = graph.parse(raw);
-  return repositories.map(({ id, owner, repo }, index) => {
+  const { data, errors } = graph.parse(raw);
+  const missingAliases = new Set(errors?.map(({ path: [alias] }) => alias));
+  const requestedAliases = new Set(repositories.map((_, index) => `r${index}`));
+  for (const alias of missingAliases) {
+    if (!requestedAliases.has(alias) || data[alias] !== null)
+      throw new Error("Incomplete GitHub issue index");
+  }
+  return repositories.map((reference, index) => {
+    const { id, owner, repo } = reference;
     const alias = `r${index}`;
     if (!Object.hasOwn(data, alias)) throw new Error("Incomplete GitHub issue index");
     const row = data[alias];
     const slug = `${owner}/${repo}`.toLowerCase();
+    if (missingAliases.has(alias)) return { id, scope: slug, issues: [], revalidate: reference };
     // A slug may now refer to a different repository. Never attach its issues to
     // our candidate or let its metadata revoke a different stable identity.
     if (!row || String(row.databaseId) !== id || row.nameWithOwner.toLowerCase() !== slug)
