@@ -9,6 +9,7 @@ import { briefPrompt } from "@/lib/brief-prompt";
 import { repoIssuesLink } from "@/lib/repo-issues";
 import { KIND_META, relativeTime } from "@/lib/kinds";
 import { ResearchReportSection } from "@/components/research-reports";
+import { FeedbackLink } from "@/components/feedback-link";
 import { listMissionReports } from "@/lib/research/api";
 import { ExternalLink } from "lucide-react";
 
@@ -126,6 +127,7 @@ function MissionPage() {
           </a>
         </Button>
       </div>
+      <FeedbackLink screen="mission" mission={mission.id} />
 
       {mission.body ? (
         <section className="mt-12">

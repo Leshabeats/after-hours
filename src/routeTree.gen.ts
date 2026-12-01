@@ -17,6 +17,7 @@ import { Route as LogRouteImport } from './routes/log'
 import { Route as McpRouteImport } from './routes/mcp'
 import { Route as DotwellKnownSplatRouteImport } from './routes/[.]well-known.$'
 import { Route as ApiClaudeAccessRouteImport } from './routes/api/claude-access'
+import { Route as ApiFeedbackRouteImport } from './routes/api/feedback'
 import { Route as ApiResearchRouteImport } from './routes/api/research'
 import { Route as ApiResearchUsageRouteImport } from './routes/api/research-usage'
 import { Route as ApiUsageRouteImport } from './routes/api/usage'
@@ -65,6 +66,11 @@ const DotwellKnownSplatRoute = DotwellKnownSplatRouteImport.update({
 const ApiClaudeAccessRoute = ApiClaudeAccessRouteImport.update({
   id: '/api/claude-access',
   path: '/api/claude-access',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiFeedbackRoute = ApiFeedbackRouteImport.update({
+  id: '/api/feedback',
+  path: '/api/feedback',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiResearchRoute = ApiResearchRouteImport.update({
@@ -122,6 +128,7 @@ export interface FileRoutesByFullPath {
   '/mcp': typeof McpRouteWithChildren
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/api/claude-access': typeof ApiClaudeAccessRoute
+  '/api/feedback': typeof ApiFeedbackRoute
   '/api/research': typeof ApiResearchRoute
   '/api/research-usage': typeof ApiResearchUsageRoute
   '/api/usage': typeof ApiUsageRoute
@@ -141,6 +148,7 @@ export interface FileRoutesByTo {
   '/mcp': typeof McpRouteWithChildren
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/api/claude-access': typeof ApiClaudeAccessRoute
+  '/api/feedback': typeof ApiFeedbackRoute
   '/api/research': typeof ApiResearchRoute
   '/api/research-usage': typeof ApiResearchUsageRoute
   '/api/usage': typeof ApiUsageRoute
@@ -161,6 +169,7 @@ export interface FileRoutesById {
   '/mcp': typeof McpRouteWithChildren
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/api/claude-access': typeof ApiClaudeAccessRoute
+  '/api/feedback': typeof ApiFeedbackRoute
   '/api/research': typeof ApiResearchRoute
   '/api/research-usage': typeof ApiResearchUsageRoute
   '/api/usage': typeof ApiUsageRoute
@@ -182,6 +191,7 @@ export interface FileRouteTypes {
     | '/mcp'
     | '/.well-known/$'
     | '/api/claude-access'
+    | '/api/feedback'
     | '/api/research'
     | '/api/research-usage'
     | '/api/usage'
@@ -201,6 +211,7 @@ export interface FileRouteTypes {
     | '/mcp'
     | '/.well-known/$'
     | '/api/claude-access'
+    | '/api/feedback'
     | '/api/research'
     | '/api/research-usage'
     | '/api/usage'
@@ -220,6 +231,7 @@ export interface FileRouteTypes {
     | '/mcp'
     | '/.well-known/$'
     | '/api/claude-access'
+    | '/api/feedback'
     | '/api/research'
     | '/api/research-usage'
     | '/api/usage'
@@ -240,6 +252,7 @@ export interface RootRouteChildren {
   McpRoute: typeof McpRouteWithChildren
   DotwellKnownSplatRoute: typeof DotwellKnownSplatRoute
   ApiClaudeAccessRoute: typeof ApiClaudeAccessRoute
+  ApiFeedbackRoute: typeof ApiFeedbackRoute
   ApiResearchRoute: typeof ApiResearchRoute
   ApiResearchUsageRoute: typeof ApiResearchUsageRoute
   ApiUsageRoute: typeof ApiUsageRoute
@@ -306,6 +319,13 @@ declare module '@tanstack/react-router' {
       path: '/api/claude-access'
       fullPath: '/api/claude-access'
       preLoaderRoute: typeof ApiClaudeAccessRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/feedback': {
+      id: '/api/feedback'
+      path: '/api/feedback'
+      fullPath: '/api/feedback'
+      preLoaderRoute: typeof ApiFeedbackRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/research': {
@@ -393,6 +413,7 @@ const rootRouteChildren: RootRouteChildren = {
   McpRoute: McpRouteWithChildren,
   DotwellKnownSplatRoute: DotwellKnownSplatRoute,
   ApiClaudeAccessRoute: ApiClaudeAccessRoute,
+  ApiFeedbackRoute: ApiFeedbackRoute,
   ApiResearchRoute: ApiResearchRoute,
   ApiResearchUsageRoute: ApiResearchUsageRoute,
   ApiUsageRoute: ApiUsageRoute,

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { NightShell } from "@/components/night-shell";
 import { Button } from "@/components/ui/button";
+import { FeedbackLink } from "@/components/feedback-link";
 import { mcpResearchPrompt } from "@/lib/agent-prompt";
 
 export const Route = createFileRoute("/connect")({
@@ -45,6 +46,7 @@ function ConnectPage() {
         Выбирай привычный харнесс с поддержкой удалённого MCP. Агент работает у тебя, а After Hours
         помогает найти задачу и сохранить публичный отчёт.
       </p>
+      <FeedbackLink screen="connect" mission={mission} />
       {mission ? (
         <section className="mt-8 max-w-2xl text-sm leading-relaxed">
           <h2 className="font-display text-2xl">MCP уже подключён?</h2>
