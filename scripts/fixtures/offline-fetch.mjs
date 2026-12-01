@@ -2,6 +2,8 @@
 globalThis.fetch = async (input) => {
   const url = new URL(input instanceof Request ? input.url : input);
   if (url.origin === "https://api.github.com") {
+    if (url.pathname === "/repos/smoke/private-feedback-fixture")
+      return Response.json({ private: true, visibility: "private" });
     if (url.pathname === "/repos/smoke/web-discovery-fixture")
       return Response.json({
         id: 109,

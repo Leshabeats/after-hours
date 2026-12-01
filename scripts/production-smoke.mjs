@@ -186,6 +186,41 @@ try {
   ]) {
     assert.ok((await html(path)).includes(marker), path);
   }
+  const issueId = "smoke/web-discovery-fixture#23";
+  const issueParam = encodeURIComponent(issueId);
+  for (const [path, screen, label] of [
+    ["/m/smoke/web-discovery-fixture/23", "mission", "Страница задачи"],
+    [`/connect?mission=${issueParam}`, "connect", "Подключение агента"],
+  ]) {
+    const feedbackPath = `/api/feedback?screen=${screen}&mission=${issueParam}`;
+    assert.ok((await html(path)).includes(feedbackPath.replace("&", "&amp;")), path);
+    const feedback = await request(feedbackPath + "&private=omit-this");
+    assert.equal(feedback.status, 303);
+    assert.equal(feedback.headers.get("cache-control"), "no-store");
+    assert.equal(feedback.headers.get("referrer-policy"), "no-referrer");
+    const form = new URL(feedback.headers.get("location"));
+    assert.equal(form.origin + form.pathname, "https://github.com/Leshabeats/after-hours/issues/new");
+    assert.equal(form.searchParams.get("title"), `[Бета] ${label}`);
+    const body = form.searchParams.get("body");
+    assert.ok(body.includes(`### Экран\n${label}`));
+    assert.ok(body.includes(`### Задача\n${issueId}`));
+    for (const heading of ["Шаг", "Ожидание", "Фактический результат"]) {
+      assert.ok(body.includes(`### ${heading}\n`));
+    }
+    assert.ok(!form.href.includes("omit-this"));
+  }
+  assert.ok((await html("/connect")).includes('href="/api/feedback?screen=connect"'));
+  for (const mission of ["smoke/private-feedback-fixture#1", "smoke/unknown#1", "secret?token=x"]) {
+    const feedback = await request(`/api/feedback?screen=connect&mission=${encodeURIComponent(mission)}`);
+    assert.equal(feedback.status, 303);
+    const form = new URL(feedback.headers.get("location"));
+    const body = form.searchParams.get("body");
+    assert.ok(body.includes("### Экран\nПодключение агента"));
+    assert.ok(!body.includes("### Задача"));
+    assert.ok(!body.includes(mission));
+  }
+  assert.equal((await request("/api/feedback?screen=unknown")).status, 400);
+  console.log("PASS feedback from mission and connect, public context only");
   assert.equal((await request("/api/auth/github")).status, 503);
   const callback = await request("/api/auth/callback?code=invalid&state=invalid");
   assert.equal(callback.status, 302);
