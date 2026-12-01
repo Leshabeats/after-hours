@@ -7,7 +7,7 @@ import { getMission } from "@/lib/api";
 import { defaultAgentPrompt, mcpResearchPrompt } from "@/lib/agent-prompt";
 import { briefPrompt } from "@/lib/brief-prompt";
 import { repoIssuesLink } from "@/lib/repo-issues";
-import { KIND_META, relativeTime } from "@/lib/kinds";
+import { KIND_META, MISSION_REPORTS_ANCHOR, relativeTime } from "@/lib/kinds";
 import { ResearchReportSection } from "@/components/research-reports";
 import { FeedbackLink } from "@/components/feedback-link";
 import { listMissionReports } from "@/lib/research/api";
@@ -140,19 +140,21 @@ function MissionPage() {
         <p className="mt-10 text-sm text-muted">{mission.excerpt}</p>
       )}
 
-      {reports.ok === "error" ? (
-        <p className="mt-12 text-sm text-muted">Не удалось прочитать отчёты.</p>
-      ) : (
-        <ResearchReportSection
-          title="Отчёты"
-          empty="Пока нет опубликованных отчётов."
-          reports={reports.board.reports}
-          publicSpend={reports.board.publicSpend}
-          viewerSpend={reports.board.viewerSpend}
-          hidden={reports.board.hidden}
-          showMission={false}
-        />
-      )}
+      <div id={MISSION_REPORTS_ANCHOR} className="scroll-mt-32 sm:scroll-mt-20">
+        {reports.ok === "error" ? (
+          <p className="mt-12 text-sm text-muted">Не удалось прочитать отчёты.</p>
+        ) : (
+          <ResearchReportSection
+            title="Отчёты"
+            empty="Пока нет опубликованных отчётов."
+            reports={reports.board.reports}
+            publicSpend={reports.board.publicSpend}
+            viewerSpend={reports.board.viewerSpend}
+            hidden={reports.board.hidden}
+            showMission={false}
+          />
+        )}
+      </div>
 
       <section className="mt-12 rounded-xl bg-surface p-6 shadow-border sm:p-8">
         <h2 className="font-display text-3xl italic">Разбор ночи</h2>

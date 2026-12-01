@@ -85,6 +85,8 @@ export function missionPath(owner: string, repo: string, number: number) {
   return `/m/${owner}/${repo}/${number}`;
 }
 
+export const MISSION_REPORTS_ANCHOR = "reports";
+
 export function parseGithubRef(raw: string): {
   owner: string;
   repo: string;

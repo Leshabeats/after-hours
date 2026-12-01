@@ -311,6 +311,19 @@ try {
   );
   console.log("PASS Web persisted snapshot, topic and activity filters, and world separation");
   assert.ok((await html("/connect?mission=smoke/public%237")).includes("Подключить своего агента"));
+  const selectedConnect = await html(`/connect?mission=${issueParam}`);
+  for (const marker of [
+    "Codex CLI",
+    "codex mcp login after-hours",
+    "Claude Code",
+    "claude mcp login after-hours",
+    `Получи задачу ${issueId}`,
+    "После публикации отчёт увидят все.",
+    `href="${indexedMissionPath}#reports"`,
+  ]) {
+    assert.ok(selectedConnect.includes(marker), marker);
+  }
+  assert.ok((await html(indexedMissionPath)).includes(`href="/connect?mission=${issueParam}"`));
   assert.equal((await request("/mcp", { method: "POST" })).status, 401);
   const resourceMetadata = await request("/.well-known/oauth-protected-resource/mcp");
   assert.equal(resourceMetadata.status, 200);
@@ -394,7 +407,10 @@ try {
     },
   });
   assert.equal(delivered.published, true);
-  assert.ok((await html(indexedMissionPath)).includes(findings));
+  assert.equal(delivered.url, origin + indexedMissionPath);
+  const reportPage = await html(new URL(delivered.url).pathname);
+  assert.ok(reportPage.includes('id="reports"'));
+  assert.ok(reportPage.includes(findings));
   console.log("PASS catalog topic → direct Fate issue → MCP selection → anonymous public report");
   assert.equal(
     (
