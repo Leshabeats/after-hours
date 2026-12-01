@@ -538,7 +538,7 @@ postgresTest(
       "discovery_sync_state",
     ]);
     await Promise.all([migrate(pool), migrate(pool)]);
-    assert.equal((await pool.query("SELECT count(*) AS n FROM schema_migrations")).rows[0].n, 6);
+    assert.equal((await pool.query("SELECT count(*) AS n FROM schema_migrations")).rows[0].n, 7);
     assert.equal(await createPostgresDiscovery(pool).snapshot(), null);
   },
 );
@@ -551,9 +551,14 @@ postgresTest(
     DROP TABLE discovery_runs, discovery_repositories;
     DROP TABLE mcp_authorization_codes;
     DROP TABLE claude_research_usage;
+    DROP TABLE beta_mission_choices;
+    DROP TRIGGER research_runs_first_publication ON research_runs;
+    DROP FUNCTION remember_first_research_publication();
+    ALTER TABLE research_runs DROP COLUMN first_published_at;
     ALTER TABLE connector_grants DROP COLUMN expires_at, DROP COLUMN resource;
     DELETE FROM schema_migrations
-    WHERE version IN ('002_discovery.sql','003_mcp.sql','004_mcp_grant_resource.sql','005_claude_research_usage.sql','006_discovery_worlds.sql')`);
+    WHERE version IN ('002_discovery.sql','003_mcp.sql','004_mcp_grant_resource.sql','005_claude_research_usage.sql',
+                     '006_discovery_worlds.sql','007_beta_report.sql')`);
     await pool.query("INSERT INTO users (id,login,created_at) VALUES ('existing','Existing',1)");
     await createPostgresJournal(pool).take("existing", {
       id: "owner/repo#1",
@@ -585,7 +590,7 @@ postgresTest(
       return row;
     });
     assert.deepEqual(after, before);
-    assert.equal((await pool.query("SELECT count(*) AS n FROM schema_migrations")).rows[0].n, 6);
+    assert.equal((await pool.query("SELECT count(*) AS n FROM schema_migrations")).rows[0].n, 7);
     assert.ok(await createPostgresDiscovery(pool).acquire(NOW, 100));
   },
 );

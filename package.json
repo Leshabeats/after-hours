@@ -19,7 +19,8 @@
     "format": "prettier --write .",
     "build:vercel": "NITRO_PRESET=vercel vite build",
     "db:migrate": "node --env-file-if-exists=.env.local --experimental-strip-types scripts/db-migrate.mjs",
-    "catalog:sync": "node --experimental-strip-types scripts/catalog-sync.mjs"
+    "catalog:sync": "node --experimental-strip-types scripts/catalog-sync.mjs",
+    "report:beta": "node --experimental-strip-types scripts/beta-report.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

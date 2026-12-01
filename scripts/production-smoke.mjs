@@ -221,6 +221,27 @@ try {
   }
   assert.equal((await request("/api/feedback?screen=unknown")).status, 400);
   console.log("PASS feedback from mission and connect, public context only");
+  const signedChoice = "00000000-0000-4000-8000-000000000031";
+  const anonymousChoice = "00000000-0000-4000-8000-000000000032";
+  const sendChoice = (id, source, session) =>
+    request("/api/mission-choice", {
+      method: "POST",
+      headers: {
+        Origin: source,
+        "Idempotency-Key": id,
+        ...(session ? { Cookie: cookie(session) } : {}),
+      },
+    });
+  assert.equal((await sendChoice(signedChoice, origin, user)).status, 204);
+  assert.equal((await sendChoice(signedChoice, origin)).status, 204);
+  assert.equal((await sendChoice(anonymousChoice, origin)).status, 204);
+  assert.equal((await sendChoice("invalid", origin)).status, 400);
+  assert.equal((await sendChoice(anonymousChoice, "https://wrong.example")).status, 403);
+  assert.deepEqual(
+    (await db.query("SELECT id, signed_in FROM beta_mission_choices ORDER BY id")).rows,
+    [{ id: signedChoice, signed_in: true }, { id: anonymousChoice, signed_in: false }],
+  );
+  console.log("PASS mission choices distinguish session presence and deduplicate delivery");
   assert.equal((await request("/api/auth/github")).status, 503);
   const callback = await request("/api/auth/callback?code=invalid&state=invalid");
   assert.equal(callback.status, 302);
@@ -431,7 +452,7 @@ try {
   );
   assert.ok((await html("/fate?cat=games&tag=steamos")).includes("GameDev"));
   console.log("PASS GameDev empty bootstrap, persisted snapshot, delayed freshness and tag filter");
-  assert.equal((await db.query("SELECT COUNT(*) AS n FROM schema_migrations")).rows[0].n, 6);
+  assert.equal((await db.query("SELECT COUNT(*) AS n FROM schema_migrations")).rows[0].n, 7);
   assert.equal((await journal.list(user.id)).length, 1);
   assert.equal((await createPostgresUsage(db).list(user.id))[0].inputTokens, 7);
   const usageBody = {
@@ -575,7 +596,7 @@ try {
   assert.ok((await html(`/u/${user.login}`)).includes(body.report.findings));
   await repo.revokeGrant(user.id, ownerGrant.grant.id, Date.now());
   assert.equal((await post(body, ownerGrant.token)).status, 401);
-  assert.equal((await db.query("SELECT COUNT(*) AS n FROM schema_migrations")).rows[0].n, 6);
+  assert.equal((await db.query("SELECT COUNT(*) AS n FROM schema_migrations")).rows[0].n, 7);
   console.log(
     "PASS incomplete runs stay unpublished, unpublish in both views, grant revocation, PostgreSQL persistence",
   );
