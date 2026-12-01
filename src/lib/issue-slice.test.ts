@@ -12,24 +12,34 @@ import {
 describe("freshSliceCaption", () => {
   it("says the page is a slice when GitHub reports a larger total", () => {
     assert.equal(freshSliceCaption(40, 900), "40 свежих из 900");
+    assert.equal(freshSliceCaption(0, 3), "0 свежих из 3");
   });
 
   it("stays quiet when everything returned fits", () => {
     assert.equal(freshSliceCaption(12, 12), null);
+    assert.equal(freshSliceCaption(0, 0), null);
     assert.equal(freshSliceCaption(0, null), null);
   });
 });
 
 describe("emptySliceMessage", () => {
+  const noOpenMessage = "Открытых pull request нет.";
+
+  it("describes an empty fresh slice when GitHub still reports open work", () => {
+    assert.equal(emptySliceMessage(0, 3, false, noOpenMessage), "В свежей выборке пусто.");
+    assert.equal(emptySliceMessage(0, 3, true, noOpenMessage), "В свежей выборке пусто.");
+  });
+
+  it("says there is no open work when GitHub reports zero", () => {
+    assert.equal(emptySliceMessage(0, 0, false, noOpenMessage), noOpenMessage);
+  });
+
+  it("describes only the available slice when the total is unknown", () => {
+    assert.equal(emptySliceMessage(0, null, false, noOpenMessage), "В доступной выборке пусто.");
+  });
+
   it("says the track is empty when the slice itself has work", () => {
-    assert.equal(
-      emptySliceMessage(4, 0, true, "Открытых pull request нет."),
-      "В этом треке пусто.",
-    );
-    assert.equal(
-      emptySliceMessage(0, 0, true, "Открытых pull request нет."),
-      "Открытых pull request нет.",
-    );
+    assert.equal(emptySliceMessage(4, 12, true, noOpenMessage), "В этом треке пусто.");
   });
 });
 
