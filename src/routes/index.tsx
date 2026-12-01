@@ -4,6 +4,7 @@ import { Clock } from "@/components/clock";
 import { UrlIntake } from "@/components/url-intake";
 import { Button } from "@/components/ui/button";
 import { WORLDS } from "@/lib/catalog";
+import { RESEARCH_EXAMPLE } from "@/lib/research/example";
 
 export const Route = createFileRoute("/")({ component: Home });
 
@@ -54,6 +55,15 @@ function Home() {
               </Link>
             </Button>
           </div>
+
+          <Link
+            to="/m/$owner/$repo/$number"
+            params={RESEARCH_EXAMPLE.mission}
+            hash={RESEARCH_EXAMPLE.anchor}
+            className="mt-4 inline-block text-sm text-fg/90 underline decoration-fg/50 underline-offset-4 hover:text-paper"
+          >
+            Посмотреть пример исследования
+          </Link>
 
           <div className="mt-6 max-w-xl sm:mt-8">
             <p className="mb-2 text-xs uppercase tracking-caps text-muted">

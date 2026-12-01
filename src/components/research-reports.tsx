@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/local-time";
 import { reportLinkHref, spendLabel, type PublicReport } from "@/lib/research/catalog";
 import { setReportPublished } from "@/lib/research/api";
+import { RESEARCH_EXAMPLE } from "@/lib/research/example";
 import type { TurnSpend } from "@/lib/research/accounting";
 import { githubStateLabel, type GithubCard, type GithubHistory } from "@/lib/research/github-watch";
 
@@ -87,6 +88,8 @@ function ReportCard({
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const author = report.author.login || "Автор не указан";
+  const isExample =
+    !showMission && report.publishedAt !== null && report.id === RESEARCH_EXAMPLE.reportId;
 
   async function change(published: boolean) {
     setPending(true);
@@ -111,7 +114,10 @@ function ReportCard({
   }
 
   return (
-    <article className="rounded-lg bg-surface px-4 py-4 shadow-border sm:px-5">
+    <article
+      id={isExample ? RESEARCH_EXAMPLE.anchor : undefined}
+      className="scroll-mt-32 rounded-lg bg-surface px-4 py-4 shadow-border sm:scroll-mt-20 sm:px-5"
+    >
       <div className="flex flex-wrap items-center gap-3">
         {report.author.avatarUrl ? (
           <img
@@ -157,9 +163,16 @@ function ReportCard({
       <p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-fg">
         {report.report.findings}
       </p>
+      {isExample ? (
+        <Button asChild variant="ghost" className="mt-3">
+          <Link to="/list" search={{ cat: "web" }}>
+            Выбрать свою задачу
+          </Link>
+        </Button>
+      ) : null}
       <GithubBlock github={report.github} />
       <SpendFigure label="Расход" spend={report.spend} />
-      <details className="mt-3">
+      <details className="mt-3" open={isExample}>
         <summary className="cursor-pointer text-sm text-muted">Подробности</summary>
         <div className="mt-3 space-y-3 text-sm leading-relaxed text-fg/90">
           <p className="whitespace-pre-wrap">{report.report.work}</p>
