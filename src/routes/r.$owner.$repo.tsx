@@ -25,10 +25,6 @@ function RepoPage() {
   const { issues, pullRequests, issueTotal, prTotal, filterSkipped, live, profile } =
     Route.useLoaderData();
   const [kind, setKind] = useState<Kind | "all">("all");
-  const shownIssues = useMemo(() => filterKind(issues, kind), [issues, kind]);
-  const shownPrs = useMemo(() => filterKind(pullRequests, kind), [pullRequests, kind]);
-  const issueCaption = freshSliceCaption(issues.length, issueTotal);
-  const prCaption = freshSliceCaption(pullRequests.length, prTotal);
   const why = profile.blurb && profile.blurb !== profile.description ? profile.blurb : "";
 
   return (
@@ -116,54 +112,52 @@ function RepoPage() {
 
       <WorkSection
         title="Ишью"
-        caption={issueCaption}
-        missions={shownIssues}
-        empty={emptySliceMessage(
-          issues.length,
-          shownIssues.length,
-          kind !== "all",
-          "Открытых ишью нет.",
-        )}
+        missions={issues}
+        total={issueTotal}
+        kind={kind}
+        noOpenMessage="Открытых ишью нет."
       />
       <WorkSection
         title="Pull request"
-        caption={prCaption}
-        missions={shownPrs}
-        empty={emptySliceMessage(
-          pullRequests.length,
-          shownPrs.length,
-          kind !== "all",
-          "Открытых pull request нет.",
-        )}
+        missions={pullRequests}
+        total={prTotal}
+        kind={kind}
+        noOpenMessage="Открытых pull request нет."
       />
     </NightShell>
   );
 }
 
-function filterKind(missions: Mission[], kind: Kind | "all") {
-  return kind === "all" ? missions : missions.filter((mission) => mission.kind === kind);
-}
-
 function WorkSection({
   title,
-  caption,
   missions,
-  empty,
+  total,
+  kind,
+  noOpenMessage,
 }: {
   title: string;
-  caption: string | null;
   missions: Mission[];
-  empty: string;
+  total: number | null;
+  kind: Kind | "all";
+  noOpenMessage: string;
 }) {
+  const shown = useMemo(
+    () => (kind === "all" ? missions : missions.filter((mission) => mission.kind === kind)),
+    [missions, kind],
+  );
+  const caption = freshSliceCaption(missions.length, total);
+
   return (
     <section className="mt-10">
       <h2 className="font-mono text-xs uppercase tracking-caps text-muted">{title}</h2>
       {caption ? <p className="mt-2 text-sm text-muted">{caption}</p> : null}
-      {missions.length === 0 ? (
-        <p className="mt-4 text-sm text-muted">{empty}</p>
+      {shown.length === 0 ? (
+        <p className="mt-4 text-sm text-muted">
+          {emptySliceMessage(missions.length, total, kind !== "all", noOpenMessage)}
+        </p>
       ) : (
         <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {missions.map((mission) => (
+          {shown.map((mission) => (
             <MissionCard key={mission.id} mission={mission} />
           ))}
         </div>

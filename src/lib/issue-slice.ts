@@ -2,12 +2,14 @@ export const FRESH_LIMIT = 40;
 
 export function emptySliceMessage(
   sliceCount: number,
-  shownCount: number,
+  total: number | null,
   filtered: boolean,
-  untouched: string,
+  noOpenMessage: string,
 ) {
-  if (filtered && sliceCount > 0 && shownCount === 0) return "В этом треке пусто.";
-  return untouched;
+  if (filtered && sliceCount > 0) return "В этом треке пусто.";
+  if (total === 0) return noOpenMessage;
+  if (total != null && Number.isFinite(total) && total > 0) return "В свежей выборке пусто.";
+  return "В доступной выборке пусто.";
 }
 
 export type TimelineEvent = {
