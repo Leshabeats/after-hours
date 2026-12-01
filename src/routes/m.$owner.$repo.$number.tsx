@@ -7,6 +7,7 @@ import { getMission } from "@/lib/api";
 import { defaultAgentPrompt, mcpResearchPrompt } from "@/lib/agent-prompt";
 import { briefPrompt } from "@/lib/brief-prompt";
 import { repoIssuesLink } from "@/lib/repo-issues";
+import { recordMissionChoice } from "@/lib/mission-choice";
 import { KIND_META, MISSION_REPORTS_ANCHOR, relativeTime } from "@/lib/kinds";
 import { ResearchReportSection } from "@/components/research-reports";
 import { FeedbackLink } from "@/components/feedback-link";
@@ -54,9 +55,10 @@ function MissionPage() {
   const issuesLink = repoIssuesLink(mission.owner, mission.repo);
   const meta = KIND_META[mission.kind];
 
-  async function copyPrompt(text: string, label: string) {
+  async function copyPrompt(text: string, label: string, selectedMission?: string) {
     try {
       await navigator.clipboard.writeText(text);
+      void recordMissionChoice(selectedMission);
       toast(label);
     } catch {
       toast("Не удалось скопировать");
@@ -111,7 +113,9 @@ function MissionPage() {
         <Button
           type="button"
           size="lg"
-          onClick={() => copyPrompt(mcpResearchPrompt(mission.id), "Задание скопировано")}
+          onClick={() =>
+            copyPrompt(mcpResearchPrompt(mission.id), "Задание скопировано", mission.id)
+          }
         >
           Скопировать задание
         </Button>

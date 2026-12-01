@@ -18,6 +18,7 @@ import { Route as McpRouteImport } from './routes/mcp'
 import { Route as DotwellKnownSplatRouteImport } from './routes/[.]well-known.$'
 import { Route as ApiClaudeAccessRouteImport } from './routes/api/claude-access'
 import { Route as ApiFeedbackRouteImport } from './routes/api/feedback'
+import { Route as ApiMissionChoiceRouteImport } from './routes/api/mission-choice'
 import { Route as ApiResearchRouteImport } from './routes/api/research'
 import { Route as ApiResearchUsageRouteImport } from './routes/api/research-usage'
 import { Route as ApiUsageRouteImport } from './routes/api/usage'
@@ -71,6 +72,11 @@ const ApiClaudeAccessRoute = ApiClaudeAccessRouteImport.update({
 const ApiFeedbackRoute = ApiFeedbackRouteImport.update({
   id: '/api/feedback',
   path: '/api/feedback',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMissionChoiceRoute = ApiMissionChoiceRouteImport.update({
+  id: '/api/mission-choice',
+  path: '/api/mission-choice',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiResearchRoute = ApiResearchRouteImport.update({
@@ -129,6 +135,7 @@ export interface FileRoutesByFullPath {
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/api/claude-access': typeof ApiClaudeAccessRoute
   '/api/feedback': typeof ApiFeedbackRoute
+  '/api/mission-choice': typeof ApiMissionChoiceRoute
   '/api/research': typeof ApiResearchRoute
   '/api/research-usage': typeof ApiResearchUsageRoute
   '/api/usage': typeof ApiUsageRoute
@@ -149,6 +156,7 @@ export interface FileRoutesByTo {
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/api/claude-access': typeof ApiClaudeAccessRoute
   '/api/feedback': typeof ApiFeedbackRoute
+  '/api/mission-choice': typeof ApiMissionChoiceRoute
   '/api/research': typeof ApiResearchRoute
   '/api/research-usage': typeof ApiResearchUsageRoute
   '/api/usage': typeof ApiUsageRoute
@@ -170,6 +178,7 @@ export interface FileRoutesById {
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/api/claude-access': typeof ApiClaudeAccessRoute
   '/api/feedback': typeof ApiFeedbackRoute
+  '/api/mission-choice': typeof ApiMissionChoiceRoute
   '/api/research': typeof ApiResearchRoute
   '/api/research-usage': typeof ApiResearchUsageRoute
   '/api/usage': typeof ApiUsageRoute
@@ -192,6 +201,7 @@ export interface FileRouteTypes {
     | '/.well-known/$'
     | '/api/claude-access'
     | '/api/feedback'
+    | '/api/mission-choice'
     | '/api/research'
     | '/api/research-usage'
     | '/api/usage'
@@ -212,6 +222,7 @@ export interface FileRouteTypes {
     | '/.well-known/$'
     | '/api/claude-access'
     | '/api/feedback'
+    | '/api/mission-choice'
     | '/api/research'
     | '/api/research-usage'
     | '/api/usage'
@@ -232,6 +243,7 @@ export interface FileRouteTypes {
     | '/.well-known/$'
     | '/api/claude-access'
     | '/api/feedback'
+    | '/api/mission-choice'
     | '/api/research'
     | '/api/research-usage'
     | '/api/usage'
@@ -253,6 +265,7 @@ export interface RootRouteChildren {
   DotwellKnownSplatRoute: typeof DotwellKnownSplatRoute
   ApiClaudeAccessRoute: typeof ApiClaudeAccessRoute
   ApiFeedbackRoute: typeof ApiFeedbackRoute
+  ApiMissionChoiceRoute: typeof ApiMissionChoiceRoute
   ApiResearchRoute: typeof ApiResearchRoute
   ApiResearchUsageRoute: typeof ApiResearchUsageRoute
   ApiUsageRoute: typeof ApiUsageRoute
@@ -326,6 +339,13 @@ declare module '@tanstack/react-router' {
       path: '/api/feedback'
       fullPath: '/api/feedback'
       preLoaderRoute: typeof ApiFeedbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mission-choice': {
+      id: '/api/mission-choice'
+      path: '/api/mission-choice'
+      fullPath: '/api/mission-choice'
+      preLoaderRoute: typeof ApiMissionChoiceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/research': {
@@ -414,6 +434,7 @@ const rootRouteChildren: RootRouteChildren = {
   DotwellKnownSplatRoute: DotwellKnownSplatRoute,
   ApiClaudeAccessRoute: ApiClaudeAccessRoute,
   ApiFeedbackRoute: ApiFeedbackRoute,
+  ApiMissionChoiceRoute: ApiMissionChoiceRoute,
   ApiResearchRoute: ApiResearchRoute,
   ApiResearchUsageRoute: ApiResearchUsageRoute,
   ApiUsageRoute: ApiUsageRoute,

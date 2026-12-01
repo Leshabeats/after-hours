@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { FeedbackLink } from "@/components/feedback-link";
 import { mcpResearchPrompt } from "@/lib/agent-prompt";
 import { MISSION_REPORTS_ANCHOR, missionId, parseGithubRef } from "@/lib/kinds";
+import { recordMissionChoice } from "@/lib/mission-choice";
 
 export const Route = createFileRoute("/connect")({
   validateSearch: (search: Record<string, unknown>) => {
@@ -30,9 +31,10 @@ function ConnectPage() {
     setEndpoint(window.location.origin + "/mcp");
   }, []);
   const prompt = mcpResearchPrompt(mission);
-  async function copy(value: string) {
+  async function copy(value: string, selectedMission?: string) {
     try {
       await navigator.clipboard.writeText(value);
+      void recordMissionChoice(selectedMission);
       toast("Скопировано");
     } catch {
       toast("Выдели и скопируй текст вручную");
@@ -61,7 +63,7 @@ function ConnectPage() {
   const task = (
     <>
       <p className="mt-3 rounded-lg bg-surface p-4 wrap-anywhere">{prompt}</p>
-      <Button className="mt-3" size="sm" onClick={() => void copy(prompt)}>
+      <Button className="mt-3" size="sm" onClick={() => void copy(prompt, mission)}>
         Скопировать задание
       </Button>
       <p className="mt-3 text-muted">
