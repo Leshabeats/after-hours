@@ -1,7 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { usePageFilters } from "@/lib/use-filters";
+import { useRefresh } from "@/lib/use-refresh";
+import { RefreshButton } from "@/components/refresh-button";
+import { useMemo } from "react";
 import { NightShell } from "@/components/night-shell";
 import { ProjectCard, DiscoveryStatus } from "@/components/project-card";
+import { SearchField } from "@/components/search-field";
 import { UrlIntake } from "@/components/url-intake";
 import { CatalogFilters } from "@/components/catalog-filters";
 import { filterDiscovery } from "@/lib/discovery/presentation";
@@ -23,7 +27,7 @@ export const Route = createFileRoute("/list")({
   pendingComponent: function ListPending() {
     return (
       <NightShell>
-        <p className="font-mono text-xs uppercase tracking-caps text-muted">Загрузка эфира</p>
+        <p className="font-mono text-xs uppercase tracking-caps text-muted">Загружаем проекты</p>
       </NightShell>
     );
   },
@@ -35,82 +39,93 @@ function matches(
   query: string,
 ) {
   return (
-    project.repo.toLowerCase().includes(query) ||
-    project.owner.toLowerCase().includes(query) ||
+    (project.owner + "/" + project.repo).toLowerCase().includes(query) ||
     project.description.toLowerCase().includes(query) ||
     project.blurb.toLowerCase().includes(query)
   );
 }
 
 function ListPage() {
-  const shelf = Route.useLoaderData();
   const search = Route.useSearch();
+  const {
+    value: shelf,
+    pending,
+    refresh,
+  } = useRefresh(
+    Route.useLoaderData(),
+    () =>
+      getProjects({
+        data: { category: search.cat, language: search.lang },
+      }),
+    5 * 60_000,
+  );
   const cat = parseCategoryId(search.cat);
   const lang = search.lang;
   const category = getCategory(cat);
   const language = LANGUAGES.find((item) => item.id === lang);
-  const [q, setQ] = useState("");
+  const [{ query: q }, update] = usePageFilters("catalogQuery", { query: "" });
 
   const filtered = useMemo(() => {
     const query = q.trim().toLowerCase();
     const apply = <T extends { repo: string; owner: string; description: string; blurb: string }>(
       items: T[],
     ) => (query ? items.filter((project) => matches(project, query)) : items);
+    const seen = new Set<string>();
+    function distinct<T extends { owner: string; repo: string }>(projects: T[]) {
+      return projects.filter((item) => {
+        const key = (item.owner + "/" + item.repo).toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    }
     return {
-      ecosystem: apply(shelf.ecosystem),
-      direction: apply(shelf.direction),
-      libraries: apply(shelf.libraries),
-      discovery: apply(filterDiscovery(shelf.discovery?.cards, search)),
+      discovery: distinct(apply(filterDiscovery(shelf.discovery?.cards, search))),
+      direction: distinct(apply(shelf.direction)),
+      ecosystem: distinct(apply(shelf.ecosystem)),
+      libraries: distinct(apply(shelf.libraries)),
     };
   }, [shelf, q, search]);
 
   return (
     <NightShell>
-      <div className="stagger-in">
-        <p className="font-mono text-xs uppercase tracking-caps text-accent">The list</p>
-        <h1 className="mt-2 font-display text-5xl italic leading-none sm:text-6xl">
-          {language ? language.label : category.label}
-        </h1>
-        {language ? (
-          <p className="mt-4 max-w-xl text-sm leading-relaxed text-muted">
-            {category.label} и {language.label} вместе: экосистема языка, проекты направления и
-            библиотеки.
-          </p>
-        ) : null}
-        {isDiscoveryWorld(cat) ? (
-          <DiscoveryStatus discovery={shelf.discovery} />
-        ) : (
-          <p className="mt-2 text-xs text-faint">
-            {shelf.live
-              ? "Проекты направления с редакционной полки. Данные карточек обновляются из GitHub."
-              : "Показаны сохранённые описания проектов."}
-          </p>
-        )}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="project-title">Проекты</h1>
+        <RefreshButton pending={pending} refresh={refresh} label="Обновить проекты" />
       </div>
-
-      <CatalogFilters to="/list" cat={cat} lang={lang} tag={search.tag} view={search.view} />
-
-      <label className="sr-only" htmlFor="project-search">
-        Найти проект в каталоге
-      </label>
-      <input
-        id="project-search"
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
-        placeholder="Найти проект в каталоге"
-        suppressHydrationWarning
-        className="mt-4 h-12 w-full max-w-md rounded-md bg-surface px-4 text-sm text-fg placeholder:text-faint shadow-border focus:outline-none focus:ring-2 focus:ring-accent/70"
+      <p className="mt-3 text-muted sm:text-lg">
+        Выбери проект, чтобы посмотреть открытые задачи и запросы на слияние.
+      </p>
+      <CatalogFilters
+        to="/list"
+        cat={cat}
+        lang={lang}
+        tag={search.tag}
+        view={search.view}
+        searchField={
+          <SearchField label="Найти проект" value={q} onChange={(query) => update({ query })} />
+        }
       />
+      {language && (
+        <p className="mt-4 text-sm text-muted">
+          В подборке {category.label} также показаны экосистема {language.label} и библиотеки.
+        </p>
+      )}
+      {isDiscoveryWorld(cat) ? (
+        <DiscoveryStatus discovery={shelf.discovery} />
+      ) : (
+        !shelf.live && (
+          <p className="mt-4 text-sm text-faint">Показаны сохранённые описания проектов.</p>
+        )
+      )}
 
       {shelf.discovery?.updatedAt != null ? (
         <section className="mt-6" aria-label={`Ежедневные находки ${category.label}`}>
-          <h2 className="font-mono text-xs uppercase tracking-caps text-muted">
-            Ежедневные находки {category.label}
-          </h2>
+          <h2 className="section-title">Ежедневные находки {category.label}</h2>
           {filtered.discovery.length ? (
-            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="mt-3">
               {filtered.discovery.map((project) => (
-                <ProjectCard key={`github:${project.id}`} project={project} />
+                <ProjectCard query={q} key={`github:${project.id}`} project={project} />
               ))}
             </div>
           ) : (
@@ -122,24 +137,27 @@ function ListPage() {
           )}
         </section>
       ) : null}
-      <ProjectSection title="Экосистема" projects={filtered.ecosystem} />
+      <ProjectSection query={q} title="Экосистема" projects={filtered.ecosystem} />
       <ProjectSection
+        query={q}
         title={
           isDiscoveryWorld(cat)
-            ? `${category.label} · с полки`
+            ? `Проекты ${category.label}`
             : language
               ? `В направлении ${category.label}`
               : category.label
         }
         projects={filtered.direction}
       />
-      <ProjectSection title="Библиотеки" projects={filtered.libraries} />
+      <ProjectSection query={q} title="Библиотеки" projects={filtered.libraries} />
       {filtered.discovery.length +
         filtered.ecosystem.length +
         filtered.direction.length +
         filtered.libraries.length ===
       0 ? (
-        <p className="mt-12 text-sm text-muted">В этой полосе ночь пустая.</p>
+        <p className="mt-12 text-sm text-muted">
+          Проектов по этому запросу нет. Попробуй другой запрос или сбрось фильтры.
+        </p>
       ) : null}
       <details className="mt-8 max-w-xl">
         <summary className="w-fit cursor-pointer rounded-sm py-2 text-sm text-fg">
@@ -154,19 +172,22 @@ function ListPage() {
 }
 
 function ProjectSection({
+  query,
   title,
   projects,
 }: {
+  query: string;
   title: string;
   projects: (Project | DiscoveryCard)[];
 }) {
   if (projects.length === 0) return null;
   return (
     <section className="mt-6">
-      <h2 className="font-mono text-xs uppercase tracking-caps text-muted">{title}</h2>
-      <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <h2 className="section-title">{title}</h2>
+      <div className="mt-3">
         {projects.map((project) => (
           <ProjectCard
+            query={query}
             key={"id" in project ? `github:${project.id}` : `${project.owner}/${project.repo}`}
             project={project}
           />

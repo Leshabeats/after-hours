@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { publicGithubFetch } from "../github-quota.ts";
+import { singleFlight } from "../single-flight.ts";
 import { parseGithubRef, missionId } from "../kinds.ts";
 import { worldProjects, parseCategoryId, type CategoryId } from "../catalog.ts";
 import { describeResearchIssue } from "../discovery/issues.ts";
@@ -27,6 +29,8 @@ export type PublicMission = {
   title: string;
   body: string;
   url: string;
+  closed?: boolean;
+  assigned?: boolean;
 };
 class GitHubRateLimitError extends Error {}
 class GitHubUnavailableError extends Error {
@@ -50,11 +54,15 @@ async function github(path: string, fetchImpl: typeof fetch) {
   // Deliberately anonymous: site credentials must never broaden public MCP reads.
   let response: Response;
   try {
-    response = await fetchImpl("https://api.github.com" + path, {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "after-hours-mcp" },
-      signal: AbortSignal.timeout(10_000),
-      redirect: "error",
-    });
+    response = await publicGithubFetch(
+      "https://api.github.com" + path,
+      {
+        headers: { Accept: "application/vnd.github+json", "User-Agent": "after-hours-mcp" },
+        signal: AbortSignal.timeout(10_000),
+        redirect: "error",
+      },
+      fetchImpl,
+    );
   } catch {
     throw new GitHubUnavailableError();
   }
@@ -119,6 +127,7 @@ async function loadPublicMission(
     typeof item.title !== "string"
   )
     throw new Error("Mission identity changed. Open the canonical GitHub URL.");
+  if (item.state !== "open" && item.state !== "closed") throw new GitHubUnavailableError();
   if (selection) {
     const labels = Array.isArray(item.labels)
       ? item.labels.flatMap((label: unknown) => {
@@ -128,6 +137,8 @@ async function loadPublicMission(
       : [];
     if (
       item.state !== "open" ||
+      item.locked ||
+      item.user?.type === "Bot" ||
       item.pull_request ||
       item.assignee ||
       (Array.isArray(item.assignees) && item.assignees.length > 0) ||
@@ -139,6 +150,10 @@ async function loadPublicMission(
     missionId: missionId(ref.owner, ref.repo, ref.number),
     ...ref,
     isPr: !!item.pull_request,
+    ...(item.state === "closed" || item.locked || metadata.archived || metadata.disabled
+      ? { closed: true }
+      : {}),
+    ...(item.assignee || item.assignees?.length ? { assigned: true } : {}),
     title: item.title,
     body: String(item.body ?? "").slice(0, 8000),
     url: `https://github.com/${ref.owner}/${ref.repo}/${item.pull_request ? "pull" : "issues"}/${ref.number}`,
@@ -146,36 +161,51 @@ async function loadPublicMission(
 }
 
 // Writes always verify visibility against GitHub, independently of read traffic.
+const verifying = new WeakMap<typeof fetch, ReturnType<typeof singleFlight<PublicMission>>>();
 export function publicMission(raw: string, fetchImpl: typeof fetch = fetch) {
-  return loadPublicMission(raw, fetchImpl, verifyPublicRepo);
+  let run = verifying.get(fetchImpl);
+  if (!run) {
+    run = singleFlight<PublicMission>();
+    verifying.set(fetchImpl, run);
+  }
+  const ref = parseGithubRef(raw);
+  const key = ref ? missionId(ref.owner, ref.repo, ref.number).toLowerCase() : raw;
+  return run(key, () => loadPublicMission(raw, fetchImpl, verifyPublicRepo));
 }
 
 // Cache only successful repository checks for read tools. Issue bodies and identities
 // are always fetched anonymously and redirects are still rejected.
-export function createPublicMissionReader(fetchImpl: typeof fetch, now = Date.now) {
+export function createPublicMissionReader(fetchImpl?: typeof fetch, now = Date.now) {
   const checks = new Map<string, { expires: number; pending: Promise<RepositoryMetadata> }>();
-  return (raw: string, selection?: { repoId?: string }) =>
-    loadPublicMission(
-      raw,
-      fetchImpl,
-      (root) => {
-        const key = root.toLowerCase();
-        const cached = checks.get(key);
-        if (cached && cached.expires > now()) return cached.pending;
-        checks.delete(key);
-        if (checks.size >= 128) checks.delete(checks.keys().next().value!);
-        const entry = { expires: now() + 30_000, pending: verifyPublicRepo(root, fetchImpl) };
-        checks.set(key, entry);
-        void entry.pending.catch(() => {
-          if (checks.get(key) === entry) checks.delete(key);
-        });
-        return entry.pending;
-      },
-      selection,
+  const readOnce = singleFlight<PublicMission>();
+  return (raw: string, selection?: { repoId?: string }) => {
+    const ref = parseGithubRef(raw);
+    const key = ref ? missionId(ref.owner, ref.repo, ref.number).toLowerCase() : raw;
+    const mode = selection ? "select:" + (selection.repoId ?? "any") : "read";
+    return readOnce(mode + ":" + key, () =>
+      loadPublicMission(
+        raw,
+        fetchImpl ?? fetch,
+        (root, request) => {
+          const key = root.toLowerCase();
+          const cached = checks.get(key);
+          if (cached && cached.expires > now()) return cached.pending;
+          checks.delete(key);
+          if (checks.size >= 128) checks.delete(checks.keys().next().value!);
+          const entry = { expires: now() + 30_000, pending: verifyPublicRepo(root, request) };
+          checks.set(key, entry);
+          void entry.pending.catch(() => {
+            if (checks.get(key) === entry) checks.delete(key);
+          });
+          return entry.pending;
+        },
+        selection,
+      ),
     );
+  };
 }
 
-export const readPublicMission = createPublicMissionReader((input, init) => fetch(input, init));
+export const readPublicMission = createPublicMissionReader();
 
 export const findInput = {
   category: z.enum(["web", "stars", "linux", "ai", "games", "data"]).optional(),
@@ -239,7 +269,19 @@ async function getIndexedOptions(
   return { candidates, indexed: !stars && snapshots.some((snapshot) => snapshot.issuesIndexed) };
 }
 
-export async function findMissions(
+const searching = singleFlight<PublicMission[]>();
+
+export function findMissions(
+  input: FindMissionsInput,
+  fetchImpl?: typeof fetch,
+  load = fetchImpl ? undefined : readWorldDiscovery,
+) {
+  if (fetchImpl || load !== readWorldDiscovery) return searchPublicIssues(input, fetchImpl, load);
+  const key = JSON.stringify([input.category, input.language, input.limit, input.tag, input.view]);
+  return searching(key, () => searchPublicIssues(input, fetch, load));
+}
+
+async function searchPublicIssues(
   input: FindMissionsInput,
   fetchImpl?: typeof fetch,
   load = fetchImpl ? undefined : readWorldDiscovery,
@@ -258,6 +300,8 @@ export async function findMissions(
       "is:public",
       "is:issue",
       "is:open",
+      "no:assignee",
+      "-linked:pr",
       "archived:false",
       ...repositories.map((r) => `repo:${r.owner}/${r.repo}`),
       ...(input.language ? ["language:" + input.language] : []),
@@ -274,6 +318,15 @@ export async function findMissions(
         typeof item.html_url === "string" ? [{ ref: item.html_url }] : [],
     );
   }
+  const unique = new Set<string>();
+  candidates = candidates.filter(({ ref }) => {
+    const value = parseGithubRef(ref);
+    if (!value) return false;
+    const key = missionId(value.owner, value.repo, value.number).toLowerCase();
+    if (unique.has(key)) return false;
+    unique.add(key);
+    return true;
+  });
   // Search and snapshot references both need a current public repository and an open issue.
   const read = createPublicMissionReader(fetchImpl ?? fetch);
   const check = (start: number, count: number) =>

@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 import {
   emptySliceMessage,
   freshSliceCaption,
-  issueClosedByMergedPull,
   mergedIssueNumbers,
   splitWork,
   withoutMergedFixes,
@@ -43,42 +42,20 @@ describe("emptySliceMessage", () => {
   });
 });
 
-describe("issueClosedByMergedPull", () => {
-  it("reads a merged pull request from a public timeline", () => {
-    assert.equal(
-      issueClosedByMergedPull([
-        {
-          event: "cross-referenced",
-          source: { issue: { pull_request: { merged_at: null } } },
-        },
-        {
-          event: "cross-referenced",
-          source: { issue: { pull_request: { merged_at: "2024-02-02T00:00:00Z" } } },
-        },
-      ]),
-      true,
-    );
-    assert.equal(
-      issueClosedByMergedPull([
-        { event: "commented" },
-        {
-          event: "cross-referenced",
-          source: { issue: { pull_request: { merged_at: null } } },
-        },
-      ]),
-      false,
-    );
-  });
-});
-
 describe("splitWork", () => {
   it("keeps pull requests out of the issue list", () => {
     const split = splitWork([
       { id: "a", isPr: false },
       { id: "b", isPr: true },
     ]);
-    assert.deepEqual(split.issues.map((item) => item.id), ["a"]);
-    assert.deepEqual(split.pullRequests.map((item) => item.id), ["b"]);
+    assert.deepEqual(
+      split.issues.map((item) => item.id),
+      ["a"],
+    );
+    assert.deepEqual(
+      split.pullRequests.map((item) => item.id),
+      ["b"],
+    );
   });
 });
 

@@ -1,7 +1,8 @@
 import { z } from "zod";
+import { mcpThreadPattern } from "./types.ts";
 
 export const CLAUDE_USAGE_PATH = "/api/research-usage";
-export const mcpRunId = z.string().regex(/^mcp_[a-f0-9]{48}$/);
+export const mcpRunId = z.string().regex(mcpThreadPattern);
 
 const counter = z.number().int().min(0).max(1_000_000_000);
 export const claudeUsageSchema = z.strictObject({

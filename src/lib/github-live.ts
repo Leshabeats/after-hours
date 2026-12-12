@@ -1,3 +1,7 @@
+import { publicGithubFetch } from "./github-quota.ts";
+import { remember, singleFlight } from "./single-flight.ts";
+import { describeResearchIssue } from "./discovery/issues.ts";
+import type { TaskCheck } from "./discovery/task-check.ts";
 import type { DiscoveryLoad } from "./discovery/types.ts";
 import { SEED_MISSIONS, findSeed } from "./seed.ts";
 import {
@@ -12,22 +16,26 @@ import {
 } from "./catalog.ts";
 import { hasLibraryManifest, isLibraryCatalogNoise } from "./library-filter.ts";
 import { repoSearchQualifier } from "./github-slug.ts";
-import {
-  FRESH_LIMIT,
-  issueClosedByMergedPull,
-  mergedIssueNumbers,
-  withoutMergedFixes,
-  type TimelineEvent,
-} from "./issue-slice.ts";
+import { FRESH_LIMIT, mergedIssueNumbers, type ClosingIssue } from "./issue-slice.ts";
 import {
   classifyKind,
   decodeEntities,
   excerptOf,
   missionId,
+  validIssueNumber,
   type Mission,
 } from "./kinds.ts";
 
-const CACHE_MS = 12 * 60 * 1000;
+const CACHE_MS = 5 * 60 * 1000;
+const ISSUE_CACHE_MS = 60_000;
+const PROJECT_TIMEOUT_MS = 3500;
+const CLOSING_TIMEOUT_MS = 1500;
+const fetchOnce = {
+  project: singleFlight<ProjectCard>(),
+  libraries: singleFlight<ProjectCard[]>(),
+  repository: singleFlight<RepoMissions>(),
+  issue: singleFlight<Mission>(),
+};
 const PROJECT_CACHE_MS = 6 * 60 * 60 * 1000;
 const cache = new Map<
   string,
@@ -42,6 +50,11 @@ const cache = new Map<
 >();
 /** Bodies opened one at a time. They must not satisfy the repository list cache. */
 const openedMissions = new Map<string, { at: number; mission: Mission }>();
+const recentlyRemoved = new Map<string, number>();
+function pendingClosure(mission: Mission) {
+  const at = recentlyRemoved.get(mission.id.toLowerCase());
+  return at !== undefined && Date.now() - at < CACHE_MS;
+}
 const projectCache = new Map<string, { at: number; card: ProjectCard }>();
 
 export type ProjectCard = CatalogRepo & {
@@ -61,7 +74,7 @@ export type ProjectShelf = {
   live: boolean;
 };
 
-type GhUser = { login?: string } | null;
+type GhUser = { login?: string; type?: string } | null;
 type GhLabel = string | { name?: string };
 type GhItem = {
   title?: string;
@@ -71,7 +84,11 @@ type GhItem = {
   comments?: number;
   created_at?: string;
   updated_at?: string;
-  pull_request?: unknown;
+  pull_request?: { merged_at?: string | null } | null;
+  state?: string;
+  locked?: boolean;
+  assignee?: unknown;
+  assignees?: unknown[];
   labels?: GhLabel[];
   user?: GhUser;
   repository_url?: string;
@@ -82,41 +99,43 @@ export type CatalogQuery = {
   language?: LanguageId;
 };
 
-function headers(): HeadersInit {
+function headers(graph = false): HeadersInit {
   const h: Record<string, string> = {
     Accept: "application/vnd.github+json",
     "User-Agent": "after-hours-oss",
     "X-GitHub-Api-Version": "2022-11-28",
   };
   const token = process.env.GITHUB_TOKEN;
-  if (token) h.Authorization = `Bearer ${token}`;
+  // Browser-facing REST reads must never inherit a token’s private repository access.
+  if (graph && token) h.Authorization = `Bearer ${token}`;
   return h;
+}
+
+function readGithub(
+  url: string,
+  signal = AbortSignal.timeout(PROJECT_TIMEOUT_MS),
+  optional = false,
+) {
+  return publicGithubFetch(url, { headers: headers(), redirect: "error", signal }, fetch, optional);
 }
 
 function labelNames(labels: GhLabel[] | undefined): string[] {
   if (!labels) return [];
-  return labels
-    .map((l) => (typeof l === "string" ? l : (l.name ?? "")))
-    .filter(Boolean);
+  return labels.map((l) => (typeof l === "string" ? l : (l.name ?? ""))).filter(Boolean);
 }
 
 function isNoise(item: GhItem): boolean {
   const title = (item.title ?? "").toLowerCase();
   const user = (item.user?.login ?? "").toLowerCase();
-  if (!item.title || !item.number) return true;
-  if (user.includes("[bot]") || user.endsWith("bot")) return true;
-  if (
-    /dependency dashboard|version packages|chore\(deps\)|renovate/.test(title)
-  ) {
+  if (!item.title?.trim() || !item.number || !validIssueNumber(item.number)) return true;
+  if (user.includes("[bot]") || item.user?.type === "Bot" || user === "dependabot") return true;
+  if (/dependency dashboard|version packages|chore\(deps\)|renovate/.test(title)) {
     return true;
   }
   return false;
 }
 
-function parseRepo(
-  item: GhItem,
-  fallbackUrl: string,
-): { owner: string; repo: string } {
+function parseRepo(item: GhItem, fallbackUrl: string): { owner: string; repo: string } {
   const fromApi = item.repository_url?.match(/repos\/([^/]+)\/([^/]+)$/);
   if (fromApi) return { owner: fromApi[1], repo: fromApi[2] };
   const fromHtml = fallbackUrl.match(/github\.com\/([^/]+)\/([^/]+)/);
@@ -124,14 +143,9 @@ function parseRepo(
   return { owner: "unknown", repo: "unknown" };
 }
 
-function toMission(
-  item: GhItem,
-  live: boolean,
-  language: string,
-): Mission | null {
-  if (isNoise(item) || !item.number || !item.title) return null;
-  const isPr =
-    Boolean(item.pull_request) || (item.html_url ?? "").includes("/pull/");
+function toMission(item: GhItem, live: boolean, language: string): Mission | null {
+  if (!item.title?.trim() || !item.number || !validIssueNumber(item.number)) return null;
+  const isPr = Boolean(item.pull_request) || (item.html_url ?? "").includes("/pull/");
   const url =
     item.html_url ??
     `https://github.com/unknown/unknown/${isPr ? "pull" : "issues"}/${item.number}`;
@@ -147,13 +161,31 @@ function toMission(
     title: decodeEntities(item.title),
     body,
     excerpt: excerptOf(body),
-    url,
+    url:
+      "https://github.com/" +
+      owner +
+      "/" +
+      repo +
+      "/" +
+      (isPr ? "pull" : "issues") +
+      "/" +
+      item.number,
+    githubState: item.pull_request?.merged_at
+      ? "merged"
+      : item.state === "closed"
+        ? "closed"
+        : item.state === "open"
+          ? "open"
+          : undefined,
+    assigned: Boolean(item.assignee || item.assignees?.length),
+    locked: item.locked === true,
+    checkedAt: Date.now(),
     labels,
     comments: item.comments ?? 0,
-    updatedAt: item.updated_at ?? createdAt,
+    updatedAt: item.updated_at ?? item.created_at ?? "",
     createdAt,
     isPr,
-    author: item.user?.login ?? "unknown",
+    author: item.user?.login ?? "",
     kind: classifyKind({ title: item.title, labels, isPr, createdAt }),
     language,
     live,
@@ -165,7 +197,7 @@ async function searchIssues(
   perPage: number,
 ): Promise<{ items: GhItem[]; total: number | null }> {
   const url = `https://api.github.com/search/issues?per_page=${perPage}&sort=updated&order=desc&q=${encodeURIComponent(q)}`;
-  const res = await fetch(url, { headers: headers() });
+  const res = await readGithub(url);
   if (!res.ok) {
     throw new Error(`GitHub issue search ${res.status}`);
   }
@@ -193,21 +225,29 @@ function projectKey(owner: string, repo: string) {
 }
 
 async function fetchProject(spec: CatalogRepo): Promise<ProjectCard> {
-  const key = `${spec.owner}/${spec.repo}`;
+  const key = projectKey(spec.owner, spec.repo);
+  return fetchOnce.project(key, () => readProject(key, spec));
+}
+async function readProject(key: string, spec: CatalogRepo): Promise<ProjectCard> {
   const hit = projectCache.get(key);
   if (hit && Date.now() - hit.at < PROJECT_CACHE_MS) return hit.card;
   try {
-    const res = await fetch(`https://api.github.com/repos/${spec.owner}/${spec.repo}`, {
-      headers: headers(),
-    });
+    const res = await readGithub(
+      `https://api.github.com/repos/${spec.owner}/${spec.repo}`,
+      undefined,
+      true,
+    );
     if (!res.ok) return staticCard(spec);
     const json = (await res.json()) as {
+      private?: boolean;
+      visibility?: string;
       description?: string | null;
       stargazers_count?: number;
       language?: string | null;
       owner?: { avatar_url?: string };
       html_url?: string;
     };
+    if (json.private || (json.visibility && json.visibility !== "public")) return staticCard(spec);
     const card: ProjectCard = {
       ...spec,
       description: json.description?.trim() || spec.blurb,
@@ -217,23 +257,21 @@ async function fetchProject(spec: CatalogRepo): Promise<ProjectCard> {
       url: json.html_url || `https://github.com/${spec.owner}/${spec.repo}`,
       live: true,
     };
-    projectCache.set(key, { at: Date.now(), card });
+    remember(projectCache, key, { at: Date.now(), card }, 512);
     return card;
   } catch {
     return staticCard(spec);
   }
 }
 
-const libraryCache = new Map<
-  string,
-  { at: number; cards: ProjectCard[] }
->();
+const libraryCache = new Map<string, { at: number; cards: ProjectCard[] }>();
 
 async function rootFileNames(owner: string, repo: string): Promise<string[] | null> {
   try {
-    const res = await fetch(
+    const res = await readGithub(
       `https://api.github.com/repos/${owner}/${repo}/contents/`,
-      { headers: headers() },
+      undefined,
+      true,
     );
     if (!res.ok) return null;
     const json = (await res.json()) as { name?: string }[];
@@ -263,11 +301,13 @@ async function searchLibraries(language: string): Promise<ProjectCard[]> {
     "-topic:roadmap",
   ].join(" ");
   const url = `https://api.github.com/search/repositories?per_page=30&sort=stars&order=desc&q=${encodeURIComponent(q)}`;
-  const res = await fetch(url, { headers: headers() });
+  const res = await readGithub(url);
   if (!res.ok) throw new Error(`GitHub repo search ${res.status}`);
   const json = (await res.json()) as {
     items?: {
       name?: string;
+      private?: boolean;
+      visibility?: string;
       description?: string | null;
       stargazers_count?: number;
       language?: string | null;
@@ -279,7 +319,14 @@ async function searchLibraries(language: string): Promise<ProjectCard[]> {
   const candidates = (json.items ?? []).flatMap((item) => {
     const owner = item.owner?.login;
     const repo = item.name;
-    if (!owner || !repo) return [];
+    if (
+      !owner ||
+      !repo ||
+      !repoSearchQualifier(owner, repo) ||
+      item.private !== false ||
+      (item.visibility && item.visibility !== "public")
+    )
+      return [];
     if (
       isLibraryCatalogNoise({
         name: repo,
@@ -319,10 +366,9 @@ function sameLanguage(card: ProjectCard, language: string) {
 }
 
 export async function loadProjects(query: CatalogQuery): Promise<ProjectShelf> {
-  const world = await Promise.all(
-    worldProjects(query.category).map((spec) => fetchProject(spec)),
-  );
+  const worldPromise = Promise.all(worldProjects(query.category).map((spec) => fetchProject(spec)));
   if (!query.language) {
+    const world = await worldPromise;
     return {
       ecosystem: [],
       direction: world,
@@ -331,25 +377,21 @@ export async function loadProjects(query: CatalogQuery): Promise<ProjectShelf> {
     };
   }
 
-  const ecosystem = await Promise.all(
-    ecosystemProjects(query.language).map((spec) => fetchProject(spec)),
-  );
+  const lang = query.language;
+  const [world, ecosystem, found] = await Promise.all([
+    worldPromise,
+    Promise.all(ecosystemProjects(lang).map(fetchProject)),
+    fetchOnce.libraries(lang, () => searchLibraries(lang)).catch(() => []),
+  ]);
   const picks = libraryPicks(query.language).map((spec) => staticCard(spec));
   const seen = new Set(
-    [...ecosystem, ...world, ...picks].map((project) =>
-      projectKey(project.owner, project.repo),
-    ),
+    [...ecosystem, ...world, ...picks].map((project) => projectKey(project.owner, project.repo)),
   );
   const direction = world.filter((project) => sameLanguage(project, query.language!));
-  let libraries = picks;
-  try {
-    const found = (await searchLibraries(query.language)).filter(
-      (project) => !seen.has(projectKey(project.owner, project.repo)),
-    );
-    libraries = [...picks, ...found];
-  } catch {
-    libraries = picks;
-  }
+  const libraries = [
+    ...picks,
+    ...found.filter((project) => !seen.has(projectKey(project.owner, project.repo))),
+  ];
   const all = [...ecosystem, ...direction, ...libraries];
   return {
     ecosystem,
@@ -361,18 +403,18 @@ export async function loadProjects(query: CatalogQuery): Promise<ProjectShelf> {
 
 type ClosingLookup = { failed: boolean; merged: Set<number> };
 
-async function closingPrsByIssue(owner: string, repo: string, numbers: number[]) {
-  if (numbers.length === 0) return { failed: false, merged: new Set<number>() };
-  if (process.env.GITHUB_TOKEN) return closingPrsGraphql(owner, repo, numbers);
-  return closingPrsTimeline(owner, repo, numbers);
-}
-
-async function closingPrsGraphql(
+async function closingPrsByIssue(
   owner: string,
   repo: string,
   numbers: number[],
 ): Promise<ClosingLookup> {
   const merged = new Set<number>();
+  if (!numbers.length) return { failed: false, merged };
+  // A public REST timeline also lists PRs that merely mention the issue.
+  // Only a closing relationship is evidence that a merged PR fixes it.
+  if (!process.env.GITHUB_TOKEN) return { failed: true, merged };
+  const signal = AbortSignal.timeout(CLOSING_TIMEOUT_MS);
+  let failed = false;
   let pending = numbers.map((number) => ({ number, cursor: null as string | null }));
   try {
     for (let page = 0; page < 4 && pending.length > 0; page += 1) {
@@ -382,89 +424,70 @@ async function closingPrsGraphql(
           return `i${index}: issue(number: ${item.number}) { number closedByPullRequestsReferences(first: 100, includeClosedPrs: true${after}) { nodes { merged } pageInfo { hasNextPage endCursor } } }`;
         })
         .join("\n");
-      const query = `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(repo)}) { ${fields} } }`;
+      const query = `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(repo)}) { isPrivate visibility nameWithOwner ${fields} } }`;
       const res = await fetch("https://api.github.com/graphql", {
         method: "POST",
-        headers: { ...headers(), "Content-Type": "application/json" },
+        signal,
+        redirect: "error",
+        headers: { ...headers(true), "Content-Type": "application/json" },
         body: JSON.stringify({ query }),
       });
-      if (!res.ok) return { failed: true, merged: new Set() };
+      if (!res.ok) return { failed: true, merged };
       const json = (await res.json()) as {
         errors?: unknown[];
         data?: {
-          repository?: Record<
-            string,
-            {
-              number?: number | null;
-              closedByPullRequestsReferences?: {
-                nodes?: ({ merged?: boolean | null } | null)[] | null;
-                pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
-              } | null;
-            } | null
-          >;
+          repository?: {
+            isPrivate?: boolean;
+            visibility?: string;
+            nameWithOwner?: string;
+          } & Record<string, unknown>;
         };
       };
       const repository = json.data?.repository;
-      if (json.errors?.length || !repository) return { failed: true, merged: new Set() };
-      mergedIssueNumbers(repository).forEach((number) => merged.add(number));
+      if (
+        repository?.isPrivate !== false ||
+        repository.visibility !== "PUBLIC" ||
+        repository.nameWithOwner?.toLowerCase() !== projectKey(owner, repo)
+      ) {
+        return { failed: true, merged: new Set() };
+      }
+      if (json.errors?.length) failed = true;
       const next = [];
+      const nodes = pending.map((item, i) => {
+        const issue = repository["i" + i] as ClosingIssue | undefined;
+        return issue?.number === item.number ? issue : null;
+      });
+      const fixed = mergedIssueNumbers(Object.fromEntries(nodes.entries()));
       for (const [index, item] of pending.entries()) {
-        if (merged.has(item.number)) continue;
-        const pageInfo = repository[`i${index}`]?.closedByPullRequestsReferences?.pageInfo;
-        if (pageInfo?.hasNextPage && pageInfo.endCursor) {
-          next.push({ number: item.number, cursor: pageInfo.endCursor });
+        const node = nodes[index];
+        if (!node) {
+          failed = true;
+          continue;
         }
+        if (fixed.has(item.number)) {
+          merged.add(item.number);
+          continue;
+        }
+        const connection = node.closedByPullRequestsReferences;
+        const info = connection?.pageInfo;
+        if (
+          !Array.isArray(connection?.nodes) ||
+          connection.nodes.some((pr) => typeof pr?.merged !== "boolean") ||
+          typeof info?.hasNextPage !== "boolean" ||
+          (info.hasNextPage && !info.endCursor)
+        ) {
+          failed = true;
+          continue;
+        }
+        if (info.hasNextPage && info.endCursor)
+          next.push({ number: item.number, cursor: info.endCursor });
       }
       pending = next;
     }
   } catch {
-    return { failed: true, merged: new Set() };
+    return { failed: true, merged };
   }
-  if (pending.length > 0) return { failed: true, merged: new Set() };
-  return { failed: false, merged };
-}
-
-async function timelineState(owner: string, repo: string, number: number) {
-  for (let page = 1; page <= 5; page += 1) {
-    const res = await fetch(
-      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${number}/timeline?per_page=100&page=${page}`,
-      { headers: headers() },
-    );
-    if (!res.ok) return "failed" as const;
-    const events = (await res.json()) as TimelineEvent[];
-    if (!Array.isArray(events)) return "failed" as const;
-    if (issueClosedByMergedPull(events)) return "merged" as const;
-    if (events.length < 100) return "open" as const;
-  }
-  return "open" as const;
-}
-
-async function closingPrsTimeline(
-  owner: string,
-  repo: string,
-  numbers: number[],
-): Promise<ClosingLookup> {
-  const merged = new Set<number>();
-  let failed = false;
-  let index = 0;
-  async function worker() {
-    while (!failed) {
-      const current = index;
-      index += 1;
-      if (current >= numbers.length) return;
-      const state = await timelineState(owner, repo, numbers[current]);
-      if (state === "failed") {
-        failed = true;
-        return;
-      }
-      if (state === "merged") merged.add(numbers[current]);
-    }
-  }
-  await Promise.all(
-    Array.from({ length: Math.min(4, numbers.length) }, () => worker()),
-  );
-  if (failed) return { failed: true, merged: new Set() };
-  return { failed: false, merged };
+  return { failed: failed || pending.length > 0, merged };
 }
 
 export type RepoMissions = {
@@ -497,172 +520,189 @@ async function settledSearch(query: string) {
   }
 }
 
-export async function loadRepoMissions(owner: string, repo: string): Promise<RepoMissions> {
+function row(mission: Mission): Mission {
+  // The list renders an excerpt. Fetch the actual current body on the detail route.
+  return { ...mission, body: "" };
+}
+
+function sameRepo(mission: Mission, owner: string, repo: string) {
+  return projectKey(mission.owner, mission.repo) === projectKey(owner, repo);
+}
+
+function openWork(items: GhItem[], owner: string, repo: string, isPr: boolean) {
+  const seen = new Set<number>();
+  return items.flatMap((item) => {
+    if (item.state !== "open" || item.pull_request?.merged_at || item.locked || isNoise(item))
+      return [];
+    const mission = toMission(item, true, "");
+    if (
+      !mission ||
+      mission.isPr !== isPr ||
+      !sameRepo(mission, owner, repo) ||
+      seen.has(mission.number)
+    )
+      return [];
+    seen.add(mission.number);
+    return [row(mission)];
+  });
+}
+
+export async function loadRepoMissions(
+  owner: string,
+  repo: string,
+  refresh = false,
+): Promise<RepoMissions> {
   const qualifier = repoSearchQualifier(owner, repo);
   if (!qualifier) return blankMissions(owner, repo);
-  const profile = await fetchProject({
-    owner,
-    repo,
-    blurb: findCatalogRepo(owner, repo)?.blurb ?? "",
-  });
-  const key = `repo|${owner}/${repo}`;
+  const key = projectKey(owner, repo);
+  if (refresh) cache.delete(key);
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) {
-    return {
-      issues: hit.missions.filter((mission) => !mission.isPr),
-      pullRequests: hit.missions.filter((mission) => mission.isPr),
-      issueTotal: hit.issueTotal,
-      prTotal: hit.prTotal,
-      filterSkipped: hit.filterSkipped,
-      live: hit.live,
-      profile,
-    };
-  }
-  const [issueOutcome, prOutcome] = await Promise.all([
-    settledSearch(`is:issue is:open archived:false ${qualifier}`),
-    settledSearch(`is:pr is:open archived:false ${qualifier}`),
-  ]);
-  if (issueOutcome.ok || prOutcome.ok) {
+  const cached = hit && Date.now() - hit.at < (hit.filterSkipped ? ISSUE_CACHE_MS : CACHE_MS);
+  return fetchOnce.repository(key + (cached ? ":cached" : ":fresh"), async () => {
+    const project = fetchProject({ owner, repo, blurb: findCatalogRepo(owner, repo)?.blurb ?? "" });
+    if (hit && cached) {
+      return {
+        issues: hit.missions.filter((m) => !m.isPr && !pendingClosure(m)),
+        pullRequests: hit.missions.filter((m) => m.isPr && !pendingClosure(m)),
+        issueTotal: hit.issueTotal,
+        prTotal: hit.prTotal,
+        filterSkipped: hit.filterSkipped,
+        live: hit.live,
+        profile: await project,
+      };
+    }
+    const [profile, issueOutcome, prOutcome] = await Promise.all([
+      project,
+      settledSearch(`is:public is:issue is:open archived:false ${qualifier}`),
+      settledSearch(`is:public is:pr is:open archived:false ${qualifier}`),
+    ]);
+    if (!issueOutcome.ok && !prOutcome.ok) {
+      const seeds = SEED_MISSIONS.filter((m) => sameRepo(m, owner, repo) && !pendingClosure(m)).map(
+        row,
+      );
+      return {
+        ...blankMissions(owner, repo),
+        profile,
+        issues: seeds.filter((m) => !m.isPr),
+        pullRequests: seeds.filter((m) => m.isPr),
+      };
+    }
     const issueSearch = issueOutcome.ok ? issueOutcome.result : { items: [], total: null };
     const prSearch = prOutcome.ok ? prOutcome.result : { items: [], total: null };
-    const issues = issueSearch.items
-      .map((item) => toMission(item, true, ""))
-      .filter((mission): mission is Mission => Boolean(mission));
-    const pullRequests = prSearch.items
-      .map((item) => toMission({ ...item, pull_request: item.pull_request ?? {} }, true, ""))
-      .filter((mission): mission is Mission => Boolean(mission));
-    const closing = issueOutcome.ok
-      ? await closingPrsByIssue(
-          owner,
-          repo,
-          issues.map((mission) => mission.number),
-        )
-      : { failed: false, merged: new Set<number>() };
-    const filtered = withoutMergedFixes(
-      issues.map((mission) => ({
-        ...mission,
-        closingPrs: closing.merged.has(mission.number) ? [{ merged: true }] : [],
-      })),
-      closing.failed,
+    const issues = openWork(issueSearch.items, owner, repo, false);
+    const pulls = openWork(prSearch.items, owner, repo, true);
+    const prNumbers = new Set(pulls.map((p) => p.number));
+    const closing = await closingPrsByIssue(
+      owner,
+      repo,
+      issues.map((m) => m.number),
     );
-    const keptIssues = filtered.items;
-    cache.set(key, {
-      at: Date.now(),
-      missions: [...keptIssues, ...pullRequests],
-      live: true,
+    // A partial GraphQL outage must not resurrect known merged fixes.
+    const visible = issues.filter(
+      (m) => !prNumbers.has(m.number) && !closing.merged.has(m.number) && !pendingClosure(m),
+    );
+    const visiblePulls = pulls.filter((p) => !pendingClosure(p));
+    const counts = {
       issueTotal: issueSearch.total,
       prTotal: prSearch.total,
-      filterSkipped: filtered.filterSkipped,
-    });
-    return {
-      issues: keptIssues,
-      pullRequests,
-      issueTotal: issueSearch.total,
-      prTotal: prSearch.total,
-      filterSkipped: filtered.filterSkipped,
+      filterSkipped: closing.failed,
       live: true,
-      profile,
     };
-  }
-  const seeded = SEED_MISSIONS.filter(
-    (mission) => mission.owner === owner && mission.repo === repo,
-  );
-  return {
-    issues: seeded.filter((mission) => !mission.isPr),
-    pullRequests: seeded.filter((mission) => mission.isPr),
-    issueTotal: null,
-    prTotal: null,
-    filterSkipped: false,
-    live: false,
-    profile,
-  };
-}
-
-function openedKey(owner: string, repo: string, number: number) {
-  return `${owner}/${repo}#${number}`;
-}
-
-function rememberOpenedMission(mission: Mission) {
-  openedMissions.set(openedKey(mission.owner, mission.repo, mission.number), {
-    at: Date.now(),
-    mission,
+    if (issueOutcome.ok && prOutcome.ok) {
+      remember(
+        cache,
+        key,
+        { at: Date.now(), missions: [...visible, ...visiblePulls], ...counts },
+        128,
+      );
+    } else cache.delete(key);
+    return { issues: visible, pullRequests: visiblePulls, profile, ...counts };
   });
-}
-
-function cachedMission(owner: string, repo: string, number: number) {
-  const hit = cache.get(`repo|${owner}/${repo}`);
-  const listed =
-    hit && Date.now() - hit.at < CACHE_MS
-      ? hit.missions.find((mission) => mission.number === number)
-      : undefined;
-  if (listed?.body) return listed;
-  const key = openedKey(owner, repo, number);
-  const opened = openedMissions.get(key);
-  if (!opened) return listed;
-  if (Date.now() - opened.at >= CACHE_MS) {
-    openedMissions.delete(key);
-    return listed;
-  }
-  return opened.mission.body ? opened.mission : listed;
 }
 
 export async function loadMission(
   owner: string,
   repo: string,
   number: number,
+  refresh = false,
+  observe?: (check: TaskCheck) => Promise<void>,
 ): Promise<Mission> {
-  const known = cachedMission(owner, repo, number);
-  if (known?.body) return known;
-  try {
-    const res = await fetch(
-      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${number}`,
-      { headers: headers() },
-    );
-    if (res.ok) {
-      const item = (await res.json()) as GhItem;
-      const mapped = toMission(item, true, "");
-      if (mapped) {
-        rememberOpenedMission(mapped);
-        return mapped;
+  if (!repoSearchQualifier(owner, repo) || !validIssueNumber(number))
+    throw new Error("Некорректная ссылка на задачу");
+  const id = missionId(owner, repo, number);
+  const key = id.toLowerCase();
+  const cached = openedMissions.get(key);
+  if (!refresh && cached && Date.now() - cached.at < ISSUE_CACHE_MS) return cached.mission;
+  openedMissions.delete(key);
+  return fetchOnce.issue(key, async () => {
+    const checkedAt = Date.now();
+    let missing = false;
+    try {
+      const res = await readGithub(
+        `https://api.github.com/repos/${owner}/${repo}/issues/${number}`,
+      );
+      if (res.ok) {
+        const item = (await res.json()) as GhItem;
+        const mapped = toMission(item, true, "");
+        if (mapped?.githubState && mapped.number === number && sameRepo(mapped, owner, repo)) {
+          if (!mapped.isPr && !isNoise(item))
+            mapped.reason = describeResearchIssue(
+              mapped.title,
+              mapped.body,
+              mapped.labels,
+            )?.evidence;
+          mapped.checkedAt = checkedAt;
+          if (!mapped.isPr)
+            await observe?.({
+              owner,
+              repo,
+              number,
+              checkedAt,
+              available:
+                mapped.githubState === "open" &&
+                !mapped.assigned &&
+                !mapped.locked &&
+                !!mapped.reason,
+            });
+          remember(openedMissions, key, { at: Date.now(), mission: mapped }, 384);
+          if (mapped.githubState === "closed" || mapped.githubState === "merged" || mapped.locked) {
+            cache.delete(projectKey(owner, repo));
+            remember(recentlyRemoved, key, checkedAt, 512);
+          } else if (mapped.githubState === "open") recentlyRemoved.delete(key);
+          return mapped;
+        }
       }
+      if (res.status === 404 || res.status === 410) {
+        missing = true;
+        cache.delete(projectKey(owner, repo));
+        remember(recentlyRemoved, key, checkedAt, 512);
+        await observe?.({ owner, repo, number, checkedAt, available: false });
+      }
+    } catch {
+      // No fallback search for a transferred or unavailable issue. Never label a seed as live.
     }
-  } catch {
-    // fall through to search
-  }
-  const qualifier = repoSearchQualifier(owner, repo);
-  try {
-    if (!qualifier) throw new Error("unsafe repo");
-    const found = await searchIssues(`${qualifier} ${number}`, 10);
-    const item = found.items.find((entry) => entry.number === number);
-    const mapped = item ? toMission(item, true, "") : null;
-    if (mapped) {
-      rememberOpenedMission(mapped);
-      return mapped;
-    }
-  } catch {
-    // fall through
-  }
-
-  const seeded = findSeed(owner, repo, number);
-  if (seeded) return seeded;
-
-  return {
-    id: missionId(owner, repo, number),
-    owner,
-    repo,
-    number,
-    title: `${owner}/${repo}#${number}`,
-    body: "",
-    excerpt: "Не удалось загрузить тело ишью. Открой на GitHub.",
-    url: `https://github.com/${owner}/${repo}/issues/${number}`,
-    labels: [],
-    comments: 0,
-    updatedAt: new Date().toISOString(),
-    createdAt: new Date().toISOString(),
-    isPr: false,
-    author: "",
-    kind: "blinding",
-    language: "",
-    live: false,
-  };
+    const seeded = !missing && findSeed(owner, repo, number);
+    if (seeded) return { ...seeded, githubState: "unavailable", live: false };
+    const now = new Date().toISOString();
+    return {
+      id,
+      owner,
+      repo,
+      number,
+      title: id,
+      body: "",
+      excerpt: "Не удалось загрузить описание. Проверь доступность задачи на GitHub.",
+      url: `https://github.com/${owner}/${repo}/issues/${number}`,
+      labels: [],
+      comments: 0,
+      updatedAt: now,
+      createdAt: now,
+      isPr: false,
+      author: "",
+      kind: "blinding",
+      language: "",
+      live: false,
+      githubState: missing ? "missing" : "unavailable",
+    };
+  });
 }

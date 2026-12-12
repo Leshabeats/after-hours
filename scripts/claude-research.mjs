@@ -262,11 +262,15 @@ async function main() {
     const guidance = values["prompt-file"] ? await readFile(values["prompt-file"], "utf8") : "";
     if (guidance.includes(config.mcpToken) || guidance.includes(config.usageToken))
       throw new Error("Keep access tokens out of the prompt file.");
-    const { run_id } = await call(client, "start_research", {
+    const { run_id, already_active } = await call(client, "start_research", {
       mission: mission.data,
       request_id: randomUUID(),
     });
     const runId = mcpRunId.parse(run_id);
+    if (already_active)
+      throw new Error(
+        `${runId}: an existing run was found. Check its status before resuming. No new Claude session started.`,
+      );
     const usage = await runClaude(config, mission.data, runId, guidance);
     if (!usage) {
       const report = await call(client, "get_research", { run_id: runId });

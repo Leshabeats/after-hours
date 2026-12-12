@@ -90,3 +90,48 @@ describe("importIfEmpty", () => {
     },
   );
 });
+
+async function racedWrites(journal: JournalRepo) {
+  const key = "Vitejs/Vite#1";
+  const results = await Promise.all(
+    Array.from({ length: 12 }, (_, i) =>
+      journal.take("owner", entry(i % 2 ? key : key.toLowerCase())),
+    ),
+  );
+  assert.ok(results.every((items) => items.length === 1));
+  const revision = results[0][0].revision;
+  assert.ok(revision);
+  const attempts = await Promise.all([
+    journal.setStatus("owner", key, "shipping", revision),
+    journal.setStatus("owner", key.toLowerCase(), "shipped", revision),
+  ]);
+  assert.equal(attempts.filter(Boolean).length, 1);
+  assert.equal(await journal.drop("owner", key, revision), null);
+  const [current] = await journal.list("owner");
+  assert.notEqual(current.revision, revision);
+  assert.deepEqual(await journal.drop("owner", key.toUpperCase(), current.revision), []);
+  const [again] = await journal.take("owner", entry(key));
+  assert.notEqual(again.revision, revision);
+  assert.equal(await journal.setStatus("owner", key, "shipped", revision), null);
+  const imported = await journal.importIfEmpty("second", [entry(key), entry(key.toLowerCase())]);
+  assert.equal(imported.entries.length, 1);
+  await journal.drop("second", key, imported.entries[0].revision);
+  assert.deepEqual(await journal.importIfEmpty("second", [entry(key)]), {
+    imported: false,
+    entries: [],
+  });
+}
+it("memory: a stale window cannot overwrite or delete fresh work", () =>
+  racedWrites(createMemoryJournal()));
+it(
+  "postgres: case variants, conflicting writes and delayed imports",
+  { skip: !process.env.TEST_DATABASE_URL },
+  async () => {
+    const db = await isolatedDatabase();
+    try {
+      await racedWrites(createPostgresJournal(db.pool));
+    } finally {
+      await db.close();
+    }
+  },
+);

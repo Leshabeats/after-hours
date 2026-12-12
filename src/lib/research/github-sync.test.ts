@@ -411,6 +411,9 @@ describe("github sync", () => {
           {
             data: {
               repository: {
+                isPrivate: false,
+                visibility: "PUBLIC",
+                nameWithOwner: "vitejs/vite",
                 issue: { closedByPullRequestsReferences: { nodes: [{ number: 9, merged: true }] } },
               },
             },
@@ -423,10 +426,15 @@ describe("github sync", () => {
       return response(200, pull(9, "Правка", "lesha", { merged: true }), url);
     });
     await refreshWatch(reader, [run.id], 7_000_000, fetchImpl);
+    assert.ok(
+      sent.filter((item) => !item.url.endsWith("/graphql")).every((item) => !item.authorization),
+    );
     assert.equal((await history())?.links[0]?.fixedByResearcher, true);
     assert.equal((await history())?.links[0]?.byResearcher, true);
     assert.equal(
-      sent.some((item) => item.authorization === "Bearer test-token"),
+      sent.some(
+        (item) => item.url.endsWith("/graphql") && item.authorization === "Bearer test-token",
+      ),
       true,
     );
     assert.equal(

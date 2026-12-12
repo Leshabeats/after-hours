@@ -28,14 +28,16 @@ export function resetGithubPause() {
   pausedUntil = 0;
 }
 
-function headers() {
+function headers(graph = false) {
   const value: Record<string, string> = {
     Accept: "application/vnd.github+json",
     "User-Agent": "after-hours-oss",
     "X-GitHub-Api-Version": "2022-11-28",
   };
+  // Report links are public. An app token is only used for a visibility-checked
+  // GraphQL relation, never to fetch an issue body or private pull request.
   const token = process.env.GITHUB_TOKEN?.trim();
-  if (token) value.Authorization = `Bearer ${token}`;
+  if (graph && token) value.Authorization = `Bearer ${token}`;
   return value;
 }
 
@@ -55,10 +57,10 @@ async function request(
       signal: AbortSignal.timeout(WATCH_FETCH_MS),
     });
     if (res.status === 404 || res.status === 401) return { result: { type: "private" } };
-    if (res.status === 403) {
+    if (res.status === 429 || res.status === 403) {
       const remaining = res.headers.get("x-ratelimit-remaining");
       const body = await res.text();
-      if (remaining === "0" || /rate limit/i.test(body)) {
+      if (res.status === 429 || remaining === "0" || /rate limit/i.test(body)) {
         const reset = res.headers.get("x-ratelimit-reset");
         const until = reset && /^\d+$/.test(reset) ? Number(reset) * 1000 : now + 60_000;
         return { result: { type: "rate" }, until };
@@ -302,6 +304,7 @@ async function readClosing(
 ): Promise<{ prs?: { number: number; merged: boolean }[]; until?: number }> {
   const query = `query($owner:String!,$repo:String!,$number:Int!){
     repository(owner:$owner, name:$repo) {
+      isPrivate visibility nameWithOwner
       issue(number:$number) {
         closedByPullRequestsReferences(first:100, includeClosedPrs:true) {
           nodes { number merged }
@@ -312,16 +315,17 @@ async function readClosing(
   try {
     const res = await fetchImpl("https://api.github.com/graphql", {
       method: "POST",
-      headers: { ...headers(), "Content-Type": "application/json" },
+      redirect: "error",
+      headers: { ...headers(true), "Content-Type": "application/json" },
       body: JSON.stringify({
         query,
         variables: { owner: source.owner, repo: source.repo, number: source.number },
       }),
       signal: AbortSignal.timeout(WATCH_FETCH_MS),
     });
-    if (res.status === 403) {
+    if (res.status === 429 || res.status === 403) {
       const remaining = res.headers.get("x-ratelimit-remaining");
-      if (remaining === "0") {
+      if (res.status === 429 || remaining === "0") {
         const reset = res.headers.get("x-ratelimit-reset");
         const until = reset && /^\d+$/.test(reset) ? Number(reset) * 1000 : now + 60_000;
         return { until };
@@ -331,6 +335,9 @@ async function readClosing(
     const json = (await res.json()) as {
       data?: {
         repository?: {
+          isPrivate?: boolean;
+          visibility?: string;
+          nameWithOwner?: string;
           issue?: {
             closedByPullRequestsReferences?: {
               nodes?: ({ number?: number | null; merged?: boolean | null } | null)[] | null;
@@ -340,8 +347,17 @@ async function readClosing(
       };
       errors?: unknown[];
     };
-    if (json.errors?.length || !json.data?.repository?.issue) return {};
-    const nodes = json.data.repository.issue.closedByPullRequestsReferences?.nodes ?? [];
+    const repository = json.data?.repository;
+    if (
+      json.errors?.length ||
+      repository?.isPrivate !== false ||
+      repository.visibility !== "PUBLIC" ||
+      repository.nameWithOwner?.toLowerCase() !==
+        (source.owner + "/" + source.repo).toLowerCase() ||
+      !repository.issue
+    )
+      return {};
+    const nodes = repository.issue.closedByPullRequestsReferences?.nodes ?? [];
     return {
       prs: nodes.flatMap((node) =>
         typeof node?.number === "number"

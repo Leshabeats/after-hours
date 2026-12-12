@@ -1,4 +1,9 @@
-import { Link } from "@tanstack/react-router";
+import { ArrowRight, Star } from "lucide-react";
+import { JournalMark } from "./journal-controls";
+import { ProjectIcon } from "./task-icon";
+import { findStartingTask, taskId } from "@/lib/starting-tasks";
+import { keepCatalogSearch } from "@/lib/catalog";
+import { Link, useLocation } from "@tanstack/react-router";
 import { WORLD_TAGS, type DiscoveryCard, type DiscoveryLoad } from "@/lib/discovery/types";
 import {
   DISCOVERY_BADGES,
@@ -14,44 +19,54 @@ const ISSUE_EVIDENCE = {
   behavior: "Описаны ожидаемый и фактический результаты",
 };
 
-export function ProjectCard({ project }: { project: Project | DiscoveryCard }) {
+export function ProjectCard({
+  project,
+  query,
+}: {
+  project: Project | DiscoveryCard;
+  query: string;
+}) {
+  const search = useLocation({ select: (location) => location.search });
+  const catalog = keepCatalogSearch(search);
+  const catalogQuery = { query };
   const issues = "issues" in project ? (project.issues ?? []) : [];
   return (
-    <article className="min-w-0 rounded-xl bg-surface wrap-anywhere shadow-border">
+    <article className="min-w-0 wrap-anywhere border-b border-border">
       <Link
         to="/r/$owner/$repo"
+        state={{ catalog, catalogQuery }}
         params={{ owner: project.owner, repo: project.repo }}
-        className="group flex min-w-0 gap-4 rounded-xl p-4 transition-colors duration-150 hover:bg-elevated"
+        className="night-row project-row"
       >
-        <img
-          src={project.logoUrl}
-          alt=""
-          width={48}
-          height={48}
-          className="size-12 shrink-0 rounded-lg bg-bg object-cover"
-        />
+        <ProjectIcon repo={project.repo} />
         <span className="min-w-0">
-          <span className="block font-display text-2xl italic leading-tight text-fg group-hover:text-paper">
-            {project.repo}
+          <span className="row-title">
+            {project.owner}/{project.repo}
           </span>
-          <span className="mt-1 block font-mono text-xs text-faint">
-            {project.owner}
-            {project.stars != null ? ` · ${project.stars.toLocaleString("ru-RU")}` : ""}
-          </span>
-          <span className="mt-2 block text-sm leading-relaxed text-muted">
-            {project.description}
+          <span className="mt-1 block text-sm leading-relaxed text-muted">
+            {project.description || project.blurb}
           </span>
           {"firstSeenAt" in project ? <DiscoveryDetails project={project} /> : null}
         </span>
+        <span className="project-stars" title="Звёзды на GitHub">
+          {project.stars != null && (
+            <>
+              <Star size={17} aria-hidden="true" />
+              {project.stars.toLocaleString("ru-RU")}
+            </>
+          )}
+        </span>
+        <ArrowRight className="row-arrow" aria-hidden="true" />
       </Link>
       {issues.length ? (
-        <section className="border-t border-border px-4 pt-3 pb-4">
+        <section className="pb-5 sm:pl-20">
           <h3 className="text-xs font-medium text-muted">Открытые задачи для исследования</h3>
           <ul className="mt-2 space-y-2 text-sm">
             {issues.map((issue) => (
               <li key={issue.number}>
                 <Link
                   to="/m/$owner/$repo/$number"
+                  state={{ catalog, catalogQuery, fromList: true, plan: issue.evidence }}
                   params={{
                     owner: project.owner,
                     repo: project.repo,
@@ -59,7 +74,11 @@ export function ProjectCard({ project }: { project: Project | DiscoveryCard }) {
                   }}
                   className="text-fg underline decoration-faint underline-offset-4 hover:text-accent"
                 >
-                  #{issue.number} {issue.title}
+                  #{issue.number}{" "}
+                  {findStartingTask(
+                    taskId({ owner: project.owner, repo: project.repo, number: issue.number }),
+                  )?.title ?? issue.title}
+                  <JournalMark id={project.owner + "/" + project.repo + "#" + issue.number} />
                 </Link>
                 <p className="mt-1 text-xs text-faint">{ISSUE_EVIDENCE[issue.evidence]}</p>
               </li>

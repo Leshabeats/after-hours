@@ -1,3 +1,4 @@
+import { githubOwner, githubSlug } from "./github-slug.ts";
 export const KINDS = [
   "blinding",
   "alone",
@@ -29,12 +30,14 @@ export type Mission = {
   author: string;
   language: string;
   live: boolean;
+  githubState?: "open" | "closed" | "merged" | "missing" | "unavailable";
+  assigned?: boolean;
+  locked?: boolean;
+  checkedAt?: number;
+  reason?: import("./starting-tasks.ts").PlanId;
 };
 
-export const KIND_META: Record<
-  Kind,
-  { track: string; label: string; duty: string }
-> = {
+export const KIND_META: Record<Kind, { track: string; label: string; duty: string }> = {
   blinding: {
     track: "Blinding Lights",
     label: "Баг на виду",
@@ -87,24 +90,22 @@ export function missionPath(owner: string, repo: string, number: number) {
 
 export const MISSION_REPORTS_ANCHOR = "reports";
 
-export function parseGithubRef(raw: string): {
-  owner: string;
-  repo: string;
-  number: number;
-} | null {
+export function validIssueNumber(number: number) {
+  return Number.isSafeInteger(number) && number > 0 && number <= 2_147_483_647;
+}
+
+export function parseGithubRef(raw: string) {
   const trimmed = raw.trim();
-  const url =
-    /github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(?:issues|pull)\/(\d+)/i.exec(
+  const ref =
+    /^(?:https?:\/\/)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(?:issues|pull)\/(\d+)(?=$|[\s/?#])/i.exec(
       trimmed,
-    );
-  if (url) {
-    return { owner: url[1], repo: url[2], number: Number(url[3]) };
-  }
-  const short = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#(\d+)$/.exec(trimmed);
-  if (short) {
-    return { owner: short[1], repo: short[2], number: Number(short[3]) };
-  }
-  return null;
+    ) ?? /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#(\d+)$/.exec(trimmed);
+  if (!ref) return null;
+  const owner = githubOwner(ref[1]);
+  const repo = githubSlug(ref[2]);
+  const number = Number(ref[3]);
+  if (!owner || !repo || !validIssueNumber(number)) return null;
+  return { owner, repo, number };
 }
 
 const MONTH_MS = 1000 * 60 * 60 * 24 * 30;
@@ -127,20 +128,14 @@ export function classifyKind(input: {
     return "tears";
   }
   if (labels.some((l) => /secur|vulnerab|cve/.test(l))) return "faith";
-  if (
-    labels.some((l) => /perf|memory/.test(l)) ||
-    /leak|oom|memory|slow|perf/.test(title)
-  ) {
+  if (labels.some((l) => /perf|memory/.test(l)) || /leak|oom|memory|slow|perf/.test(title)) {
     return "late";
   }
   if (labels.some((l) => /test|ci|flaky/.test(l)) || /flaky|test/.test(title)) {
     return "heartless";
   }
   if (age > MONTH_MS * 8) return "bleed";
-  if (
-    labels.some((l) => /bug|crash/.test(l)) ||
-    /crash|hang|500|broken|fail/.test(title)
-  ) {
+  if (labels.some((l) => /bug|crash/.test(l)) || /crash|hang|500|broken|fail/.test(title)) {
     return "blinding";
   }
   return "blinding";
@@ -149,9 +144,7 @@ export function classifyKind(input: {
 export function decodeEntities(value: string) {
   return value
     .replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n: string) =>
-      String.fromCharCode(parseInt(n, 16)),
-    )
+    .replace(/&#x([0-9a-f]+);/gi, (_, n: string) => String.fromCharCode(parseInt(n, 16)))
     .replace(/&/g, "&")
     .replace(/</g, "<")
     .replace(/>/g, ">")
@@ -176,14 +169,27 @@ export function formatRepo(owner: string, repo: string) {
   return `${owner}/${repo}`;
 }
 
-export function relativeTime(iso: string) {
-  const delta = Date.now() - Date.parse(iso);
-  const min = Math.round(delta / 60000);
-  if (min < 60) return `${Math.max(1, min)} мин`;
-  const hrs = Math.round(min / 60);
-  if (hrs < 48) return `${hrs} ч`;
-  const days = Math.round(hrs / 24);
-  if (days < 45) return `${days} дн`;
-  const months = Math.round(days / 30);
-  return `${months} мес`;
+// Use the same GitHub observation on the server and the client. A clock
+// offset or date boundary between rendering and hydration must not change text.
+export function relativeTime(iso: string, checkedAt: number | undefined) {
+  if (checkedAt == null) return null;
+  const delta = checkedAt - Date.parse(iso);
+  if (!Number.isFinite(delta) || delta < -60_000) return null;
+  if (delta < 60_000) return "только что";
+  const min = Math.floor(delta / 60_000);
+  if (min < 60) return `${min} мин назад`;
+  const hrs = Math.floor(min / 60);
+  if (hrs < 48) return `${hrs} ч назад`;
+  const days = Math.floor(hrs / 24);
+  if (days < 45) return `${days} дн назад`;
+  return `${Math.round(days / 30)} мес назад`;
+}
+
+export function blocksResearch(mission: Pick<Mission, "githubState" | "locked">) {
+  return (
+    mission.githubState === "missing" ||
+    mission.githubState === "closed" ||
+    mission.githubState === "merged" ||
+    mission.locked === true
+  );
 }

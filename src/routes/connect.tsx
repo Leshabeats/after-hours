@@ -1,11 +1,14 @@
+import { useNavigationState } from "@/lib/use-filters";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { useAccount } from "@/lib/use-account";
+import { getMission } from "@/lib/api";
 import { NightShell } from "@/components/night-shell";
 import { Button } from "@/components/ui/button";
 import { FeedbackLink } from "@/components/feedback-link";
 import { mcpResearchPrompt } from "@/lib/agent-prompt";
-import { MISSION_REPORTS_ANCHOR, missionId, parseGithubRef } from "@/lib/kinds";
+import { blocksResearch, MISSION_REPORTS_ANCHOR, missionId, parseGithubRef } from "@/lib/kinds";
 import { recordMissionChoice } from "@/lib/mission-choice";
 
 export const Route = createFileRoute("/connect")({
@@ -21,6 +24,13 @@ export const Route = createFileRoute("/connect")({
           : undefined,
     };
   },
+  loaderDeps: ({ search }) => ({ mission: search.mission }),
+  loader: async ({ deps }) => {
+    const ref = deps.mission && parseGithubRef(deps.mission);
+    if (!ref) return null;
+    const task = await getMission({ data: ref });
+    return { blocked: blocksResearch(task), live: task.live, reason: task.reason };
+  },
   component: ConnectPage,
 });
 function ConnectPage() {
@@ -30,14 +40,30 @@ function ConnectPage() {
   useEffect(() => {
     setEndpoint(window.location.origin + "/mcp");
   }, []);
-  const prompt = mcpResearchPrompt(mission);
+  const { plan } = useNavigationState();
+  const selected = Route.useLoaderData();
+  const prompt = mcpResearchPrompt(mission, selected?.live ? selected.reason : plan);
+  const { take, entries } = useAccount();
+  const [copying, setCopying] = useState(false);
   async function copy(value: string, selectedMission?: string) {
+    if (selectedMission) setCopying(true);
     try {
       await navigator.clipboard.writeText(value);
       void recordMissionChoice(selectedMission);
       toast("Скопировано");
+      if (
+        selectedMission &&
+        ref &&
+        !entries.some((entry) => entry.id.toLowerCase() === selectedMission.toLowerCase())
+      ) {
+        const current = await getMission({ data: ref }).catch(() => null);
+        if (current?.live && current.githubState === "open" && !blocksResearch(current))
+          await take(current);
+      }
     } catch {
       toast("Выдели и скопируй текст вручную");
+    } finally {
+      if (selectedMission) setCopying(false);
     }
   }
   const clients = [
@@ -63,10 +89,19 @@ function ConnectPage() {
   const task = (
     <>
       <p className="mt-3 rounded-lg bg-surface p-4 wrap-anywhere">{prompt}</p>
-      <Button className="mt-3" size="sm" onClick={() => void copy(prompt, mission)}>
+      <Button
+        className="mt-3"
+        size="sm"
+        disabled={copying}
+        onClick={() => void copy(prompt, mission)}
+      >
         Скопировать задание
       </Button>
       <p className="mt-3 text-muted">
+        {ref &&
+          (selected?.live
+            ? "При копировании открытая задача сохранится в журнале. "
+            : "Не удалось подтвердить статус. Сначала проверь задачу на GitHub. ")}
         После публикации отчёт увидят все. Он появится{" "}
         {ref ? (
           <Link
@@ -88,15 +123,28 @@ function ConnectPage() {
     <NightShell>
       <h1 className="font-display text-4xl italic sm:text-5xl">Подключить своего агента</h1>
       <p className="mt-4 max-w-xl text-sm leading-relaxed text-muted">
-        Выбирай привычный харнесс с поддержкой удалённого MCP. Агент работает у тебя, а After Hours
-        помогает найти задачу и сохранить публичный отчёт.
+        Подключи After Hours к Codex CLI, Claude Code или другому клиенту с поддержкой MCP.
+        Исследование выполняет твой агент.
       </p>
       <FeedbackLink screen="connect" mission={mission} />
       {mission ? (
         <section className="mt-8 max-w-2xl text-sm leading-relaxed">
           <h2 className="font-display text-2xl">Задание для агента</h2>
           <p className="mt-2 font-mono text-accent wrap-anywhere">{mission}</p>
-          {task}
+          {selected?.blocked && ref ? (
+            <p className="mt-3 text-muted" role="status">
+              Начать разбор этой задачи сейчас нельзя.{" "}
+              <Link
+                to="/m/$owner/$repo/$number"
+                params={{ owner: ref.owner, repo: ref.repo, number: String(ref.number) }}
+                className="night-link"
+              >
+                Проверить статус
+              </Link>
+            </p>
+          ) : (
+            task
+          )}
           <a href="#mcp-setup" className="mt-3 inline-block text-accent underline">
             Подключить впервые
           </a>
@@ -127,7 +175,8 @@ function ConnectPage() {
         </div>
         <p className="mt-4 max-w-2xl text-muted">
           В открывшемся окне войди через GitHub и подтверди доступ After Hours к публикации отчётов.
-          Вернись в агент и вставь задание. Отозвать доступ можно в{" "}
+          Вернись в чат с агентом и вставь задание. Проверь черновик перед публикацией. Отозвать
+          доступ можно в{" "}
           <Link to="/log" search={{ auth: undefined }} className="underline">
             журнале
           </Link>

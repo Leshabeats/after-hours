@@ -173,6 +173,16 @@ export async function claudeUsageSmoke({
   assert.match(await adapter("missing"), /no valid usage/);
   assert.match(await adapter("failed", { expected: 1 }), /did not complete successfully/);
   assert.match(await adapter("pending", { expected: 1 }), /No completed report/);
+  assert.match(await adapter("must-not-run", { expected: 1 }), /No new Claude session started/);
+  assert.equal(
+    (
+      await db.query(
+        "SELECT COUNT(*) AS count FROM research_runs WHERE user_id=$1 AND status='in_progress'",
+        [author.id],
+      )
+    ).rows[0].count,
+    1,
+  );
   const pending = (
     await db.query(
       "SELECT thread_id FROM research_runs WHERE user_id = $1 AND status = 'in_progress'",

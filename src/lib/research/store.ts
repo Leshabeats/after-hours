@@ -18,12 +18,13 @@ import type {
   TurnUsage,
 } from "./types.ts";
 import { emptyUsage } from "./types.ts";
-import { upsertUser } from "../journal/store.ts";
+import { syncResearchEntry, upsertUser } from "../journal/store.ts";
 import type { WatchRun } from "./github-watch.ts";
 import { refreshWatch } from "./github-sync.ts";
 import { createMemoryWatch, createPostgresWatch } from "./watch-book.ts";
 import {
   CLAUDE_USAGE_PATH,
+  mcpRunId,
   claudeUsageTotal,
   sameClaudeUsage,
   type ClaudeUsage,
@@ -33,7 +34,7 @@ export type IngestResult =
   | { ok: true; replay: boolean; run: ResearchRun }
   | { ok: false; error: "forbidden" | "conflict" | "invalid" };
 
-export type PublishResult = "updated" | "missing" | "blocked";
+export type PublishResult = "updated" | "missing" | "blocked" | "conflict";
 
 export type ResearchAuthor = ReportAuthor & { id: string };
 
@@ -54,7 +55,7 @@ export type ResearchRepo = {
   ) => Promise<{ userId: string; grantId: string } | null>;
   markUsed: (grantId: string, at: number) => Promise<void>;
   ingest: (userId: string, delivery: ResearchDelivery, mode?: "start") => Promise<IngestResult>;
-  readRun: (userId: string, threadId: string) => Promise<ResearchRun | null>;
+  readRun: (userId: string, threadId: string, mode?: "start") => Promise<ResearchRun | null>;
   recordClaudeUsage: (
     userId: string,
     threadId: string,
@@ -74,6 +75,7 @@ export type ResearchRepo = {
     runId: string,
     published: boolean,
     at: number,
+    expectedRevision?: number,
   ) => Promise<PublishResult>;
   refreshGithub: (
     runIds: readonly string[],
@@ -270,6 +272,23 @@ function mergeTurns(current: readonly ResearchTurn[], incoming: readonly Researc
   );
 }
 
+type LatestMcpRun = Pick<ResearchRun, "threadId" | "status" | "updatedAt" | "createdAt">;
+
+function joinStart(latest: LatestMcpRun, delivery: ResearchDelivery) {
+  return (
+    latest.status === "in_progress" ||
+    latest.status === "waiting" ||
+    (!delivery.joinOnly &&
+      delivery.requestStartedAt !== undefined &&
+      latest.updatedAt > delivery.requestStartedAt)
+  );
+}
+
+// Start order stays unambiguous even on a same-millisecond restart.
+function afterLatest(latest: LatestMcpRun, delivery: ResearchDelivery) {
+  return { ...delivery, at: Math.max(latest.createdAt + 1, delivery.at) };
+}
+
 function planIngest(
   existing: StoredRun | null,
   userId: string,
@@ -294,11 +313,24 @@ function planIngest(
       return { kind: "conflict" };
   }
 
+  // Both stores have resolved retries and active runs at this point. Keeping
+  // this guard here closes the race with completion during the GitHub lookup.
+  if (!existing && mode === "start" && delivery.joinOnly) return { kind: "conflict" };
   const hash = deliveryHash(delivery);
   if (existing && existing.deliveryHash === hash) {
     return { kind: "replay", run: cloneRun(existing) };
   }
-  if (existing?.status === "completed") return { kind: "conflict" };
+  if (
+    existing &&
+    mcpRunId.safeParse(existing.threadId).success &&
+    (existing.status === "interrupted" || existing.status === "failed")
+  )
+    return { kind: "conflict" };
+  if (
+    existing?.status === "completed" ||
+    (delivery.expectedRevision != null && delivery.expectedRevision !== existing?.updatedAt)
+  )
+    return { kind: "conflict" };
 
   // A report on a run that is still waiting, interrupted, or in progress is not stored.
   // Publication sticks: a later delivery does not clear publishedAt.
@@ -331,7 +363,10 @@ function planIngest(
       report,
       publishedAt,
       createdAt: existing?.createdAt ?? delivery.at,
-      updatedAt: delivery.at,
+      updatedAt:
+        existing && mcpRunId.safeParse(delivery.threadId).success
+          ? Math.max(delivery.at, existing.updatedAt + 1)
+          : delivery.at,
       turns: mergeTurns(existing?.turns ?? [], delivery.turns),
       deliveryHash: hash,
     },
@@ -342,14 +377,21 @@ function compareGrants(a: GrantRecord, b: GrantRecord) {
   return b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1);
 }
 
-function publishRun(run: StoredRun, published: boolean, at: number): PublishResult {
+function publishRun(
+  run: StoredRun,
+  published: boolean,
+  at: number,
+  expectedRevision?: number,
+): PublishResult {
+  if ((run.publishedAt != null) === published) return "updated";
+  if (expectedRevision != null && run.updatedAt !== expectedRevision) return "conflict";
   if (published) {
     if (run.status !== "completed" || run.report == null) return "blocked";
     run.publishedAt = at;
   } else {
     run.publishedAt = null;
   }
-  run.updatedAt = at;
+  run.updatedAt = Math.max(at, run.updatedAt + 1);
   return "updated";
 }
 
@@ -357,6 +399,7 @@ export function createMemoryResearch(): ResearchRepo {
   const grants: GrantRecord[] = [];
   const claudeUsage = new Map<string, ClaudeUsage>();
   const runs: StoredRun[] = [];
+  const retries = new Map<string, string>();
   const limits = new Map<string, LimitSnapshot>();
   const authors = new Map<string, ResearchAuthor>();
   const book = createMemoryWatch(() => newId("gh"));
@@ -421,7 +464,28 @@ export function createMemoryResearch(): ResearchRepo {
       grant.lastUsedAt = at;
     },
     async ingest(userId, delivery, mode) {
-      const existing = runs.find((run) => run.threadId === delivery.threadId) ?? null;
+      const key = delivery.threadId;
+      const thread = mode === "start" ? (retries.get(key) ?? key) : key;
+      let existing = runs.find((run) => run.threadId === thread) ?? null;
+      if (mcpRunId.safeParse(key).success) {
+        const latest = runs
+          .slice()
+          .reverse()
+          .find(
+            (r) =>
+              r.userId === userId &&
+              mcpRunId.safeParse(r.threadId).success &&
+              r.missionId.toLowerCase() === delivery.missionId.toLowerCase(),
+          );
+        if (!existing && mode === "start" && latest) {
+          if (joinStart(latest, delivery)) {
+            retries.set(key, latest.threadId);
+            existing = latest;
+          } else delivery = afterLatest(latest, delivery);
+        }
+        if (!mode && latest && latest.threadId !== thread && existing?.status !== "completed")
+          return { ok: false, error: "conflict" };
+      }
       const decision = planIngest(existing, userId, delivery, newId("run"), mode);
       if (decision.kind === "invalid" || decision.kind === "forbidden") {
         return { ok: false, error: decision.kind };
@@ -437,7 +501,8 @@ export function createMemoryResearch(): ResearchRepo {
       else runs[index] = stored;
       return { ok: true, replay: false, run: toPublic(stored) };
     },
-    async readRun(userId, threadId) {
+    async readRun(userId, threadId, mode) {
+      if (mode === "start") threadId = retries.get(threadId) ?? threadId;
       const run = runs.find((item) => item.threadId === threadId && item.userId === userId);
       return run ? toPublic(run) : null;
     },
@@ -495,10 +560,10 @@ export function createMemoryResearch(): ResearchRepo {
         ),
       );
     },
-    async setPublished(userId, runId, published, at) {
+    async setPublished(userId, runId, published, at, expectedRevision) {
       const run = runs.find((item) => item.id === runId && item.userId === userId);
       if (!run) return "missing";
-      return publishRun(run, published, at);
+      return publishRun(run, published, at, expectedRevision);
     },
     async refreshGithub(runIds, now = Date.now(), fetchImpl = fetch) {
       await refreshWatch(
@@ -545,6 +610,17 @@ export function createPostgresResearch(pool: Pool): ResearchRepo {
   }
   async function loadRun(db: Database, threadId: string) {
     return (await loadRuns(db, "WHERE r.thread_id = $1", [threadId]))[0] ?? null;
+  }
+  async function loadStart(db: Database, threadId: string) {
+    return (
+      (
+        await loadRuns(
+          db,
+          "WHERE r.thread_id=coalesce((SELECT thread_id FROM mcp_start_retries WHERE request_thread_id=$1),$1)",
+          [threadId],
+        )
+      )[0] ?? null
+    );
   }
   async function insertGrants(grants: GrantRecord[]) {
     const values = grants.flatMap((g) => [
@@ -700,7 +776,53 @@ export function createPostgresResearch(pool: Pool): ResearchRepo {
     },
     ingest: (userId, delivery, mode) =>
       transaction(pool, `research:${delivery.threadId}`, async (db): Promise<IngestResult> => {
-        const existing = await loadRun(db, delivery.threadId);
+        const thread = delivery.threadId;
+        // Always take the thread lock first, then the journal lock. Two requests
+        // with different UUIDs cannot both observe an empty active slot for this user.
+        await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+          "journal:" + userId,
+        ]);
+        const mcp = mcpRunId.safeParse(thread).success;
+        let existing =
+          mode === "start" && mcp ? await loadStart(db, thread) : await loadRun(db, thread);
+        if (delivery.expectedJournalRevision != null) {
+          // The row may have been removed, reassigned or edited between the lookup and these locks.
+          if (
+            !existing ||
+            !mcp ||
+            existing.userId !== userId ||
+            delivery.status !== "interrupted" ||
+            !["in_progress", "waiting"].includes(existing.status)
+          )
+            return { ok: false, error: "conflict" };
+          const valid = await db.query(
+            `SELECT 1 FROM journal WHERE user_id=$1 AND research_run_id=$2 AND revision::text=$3`,
+            [userId, existing.id, delivery.expectedJournalRevision],
+          );
+          if (!valid.rowCount) return { ok: false, error: "conflict" };
+        }
+        if (
+          mcp &&
+          ((!existing && mode === "start") || (!mode && existing?.status !== "completed"))
+        ) {
+          const latest = (
+            await db.query<LatestMcpRun>(
+              `
+            SELECT thread_id AS "threadId",status,created_at AS "createdAt",updated_at AS "updatedAt"
+            FROM latest_mcp_runs WHERE user_id=$1 AND mission_key=lower($2)`,
+              [userId, delivery.missionId],
+            )
+          ).rows[0];
+          if (latest && mode === "start") {
+            if (joinStart(latest, delivery)) {
+              await db.query(
+                "INSERT INTO mcp_start_retries(request_thread_id,thread_id) VALUES ($1,$2)",
+                [thread, latest.threadId],
+              );
+              existing = await loadRun(db, latest.threadId);
+            } else delivery = afterLatest(latest, delivery);
+          } else if (latest && latest.threadId !== thread) return { ok: false, error: "conflict" };
+        }
         const decision = planIngest(existing, userId, delivery, newId("run"), mode);
         if (decision.kind === "invalid" || decision.kind === "forbidden")
           return { ok: false, error: decision.kind };
@@ -710,10 +832,19 @@ export function createPostgresResearch(pool: Pool): ResearchRepo {
         if (decision.kind === "replay")
           return { ok: true, replay: true, run: toPublic(decision.run) };
         await writeRun(db, decision.run);
+        if (!existing || existing.status !== decision.run.status) {
+          await syncResearchEntry(
+            db,
+            decision.run,
+            mode === "start" && mcp ? delivery.title : undefined,
+            !existing,
+          );
+        }
         return { ok: true, replay: false, run: toPublic(decision.run) };
       }),
-    async readRun(userId, threadId) {
-      const run = await loadRun(pool, threadId);
+    async readRun(userId, threadId, mode) {
+      const run =
+        mode === "start" ? await loadStart(pool, threadId) : await loadRun(pool, threadId);
       return run?.userId === userId ? toPublic(run) : null;
     },
     recordClaudeUsage: (userId, threadId, usage) =>
@@ -814,7 +945,7 @@ export function createPostgresResearch(pool: Pool): ResearchRepo {
       const authors = await authorsFor(runs);
       return buildAuthorBoard(runs, matched, login, viewerId, await history(runs, authors));
     },
-    async setPublished(userId, runId, published, at) {
+    async setPublished(userId, runId, published, at, expectedRevision) {
       const found = (
         await pool.query<{ thread_id: string }>(
           "SELECT thread_id FROM research_runs WHERE id = $1 AND user_id = $2",
@@ -825,7 +956,7 @@ export function createPostgresResearch(pool: Pool): ResearchRepo {
       return transaction(pool, `research:${found.thread_id}`, async (db) => {
         const run = await loadRun(db, found.thread_id);
         if (!run || run.userId !== userId) return "missing";
-        const decision = publishRun(run, published, at);
+        const decision = publishRun(run, published, at, expectedRevision);
         if (decision === "updated")
           await db.query(
             "UPDATE research_runs SET published_at = $2, updated_at = $3 WHERE id = $1",

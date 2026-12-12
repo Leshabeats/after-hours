@@ -1,7 +1,14 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
+import { githubOwner, githubSlug } from "./github-slug";
+import { validIssueNumber, excerptOf } from "./kinds";
 import { parseCatalogSearch, parseCategoryId, parseLanguageId } from "@/lib/catalog";
 import { isDiscoveryWorld } from "@/lib/discovery/types";
+
+export const getTaskFeed = createServerFn({ method: "GET" }).handler(async () => {
+  const { loadTaskFeed } = await import("./discovery/evening");
+  return loadTaskFeed();
+});
 
 export const getProjects = createServerFn({ method: "GET" })
   .validator(
@@ -23,16 +30,17 @@ export const getProjects = createServerFn({ method: "GET" })
     return { ...projects, discovery };
   });
 
+const projectParams = z.object({
+  owner: z.string().refine(githubOwner),
+  repo: z.string().refine(githubSlug),
+  refresh: z.boolean().optional(),
+});
+
 export const getRepoMissions = createServerFn({ method: "GET" })
-  .validator(
-    z.object({
-      owner: z.string().min(1).max(80),
-      repo: z.string().min(1).max(120),
-    }),
-  )
+  .validator(projectParams)
   .handler(async ({ data }) => {
     const { loadRepoMissions } = await import("./github-live");
-    return loadRepoMissions(data.owner, data.repo);
+    return loadRepoMissions(data.owner, data.repo, data.refresh);
   });
 
 export const getFateMissions = createServerFn({ method: "GET" })
@@ -61,21 +69,29 @@ export const getFateMissions = createServerFn({ method: "GET" })
         view: search.view,
         limit: 5,
       });
-      return { issues, start: Math.floor(Math.random() * issues.length), unavailable: false };
+      return {
+        issues: issues.map(({ missionId, owner, repo, number, title, body }) => ({
+          missionId,
+          owner,
+          repo,
+          number,
+          title,
+          excerpt: excerptOf(body),
+        })),
+        start: Math.floor(Math.random() * issues.length),
+        unavailable: false,
+      };
     } catch {
       return { issues: [], start: 0, unavailable: true };
     }
   });
 
 export const getMission = createServerFn({ method: "POST" })
-  .validator(
-    z.object({
-      owner: z.string().min(1).max(80),
-      repo: z.string().min(1).max(80),
-      number: z.number().int().positive(),
-    }),
-  )
+  .validator(projectParams.extend({ number: z.number().refine(validIssueNumber) }))
   .handler(async ({ data }) => {
-    const { loadMission } = await import("./github-live");
-    return loadMission(data.owner, data.repo, data.number);
+    const [{ loadMission }, { observeTask }] = await Promise.all([
+      import("./github-live"),
+      import("./discovery/task-check"),
+    ]);
+    return loadMission(data.owner, data.repo, data.number, data.refresh, observeTask);
   });

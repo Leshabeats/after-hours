@@ -16,21 +16,6 @@ async function loadUsage() {
   return getUsageRepo();
 }
 
-export const getUsageSummary = createServerFn({ method: "GET" }).handler(
-  async (): Promise<UsageLoad> => {
-    try {
-      const user = await loadSession();
-      if (!user) return { status: "anonymous" };
-      return {
-        status: "ready",
-        usage: summarizeUsage(await (await loadUsage()).list(user.id)),
-      };
-    } catch {
-      return { status: "error" };
-    }
-  },
-);
-
 export const reportUsage = createServerFn({ method: "POST" })
   .validator(usageInputSchema)
   .handler(

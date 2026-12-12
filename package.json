@@ -12,6 +12,9 @@
     "build": "vite build",
     "start": "node --env-file-if-exists=.env.local .output/server/index.mjs",
     "test:production": "node --experimental-strip-types scripts/production-smoke.mjs",
+    "test:vercel": "node --experimental-strip-types scripts/vercel-smoke.mjs",
+    "test:performance": "node --experimental-strip-types scripts/bench-tasks.mjs --check",
+    "test:accounts": "node --experimental-strip-types scripts/two-accounts.mjs",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test src/lib/*.test.ts src/lib/db/*.test.ts src/lib/discovery/*.test.ts src/lib/journal/*.test.ts src/lib/auth/*.test.ts src/lib/usage/*.test.ts src/lib/research/*.test.ts src/lib/mcp/*.test.ts scripts/*.test.mjs",
@@ -23,6 +26,8 @@
     "report:beta": "node --experimental-strip-types scripts/beta-report.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/cormorant-garamond": "5.3.1",
+    "@fontsource-variable/inter": "5.3.2",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@radix-ui/react-slot": "^1.2.4",
     "@tailwindcss/vite": "^4.3.0",
@@ -55,6 +60,7 @@
     "eslint-plugin-react-refresh": "^0.4.20",
     "globals": "^15.15.0",
     "nitro": "3.0.260610-beta",
+    "playwright-core": "1.62.1",
     "prettier": "^3.4.0",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.56.1",

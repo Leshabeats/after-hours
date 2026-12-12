@@ -1,7 +1,7 @@
 import { missionId, parseGithubRef } from "../kinds.ts";
 import { researchDeliverySchema, type ResearchDeliveryInput } from "./schema.ts";
 import type { ResearchRepo } from "./store.ts";
-import { CLAUDE_USAGE_PATH, claudeUsageDeliverySchema } from "./claude-usage.ts";
+import { mcpRunId, CLAUDE_USAGE_PATH, claudeUsageDeliverySchema } from "./claude-usage.ts";
 import { emptyUsage, type ResearchRun, type ResearchTurn } from "./types.ts";
 
 function bearerToken(request: Request) {
@@ -64,7 +64,7 @@ async function acceptBody(
   now: number,
 ) {
   const parsed = researchDeliverySchema.safeParse(body);
-  if (!parsed.success) return invalid();
+  if (!parsed.success || mcpRunId.safeParse(parsed.data.threadId).success) return invalid();
 
   const ref = parseGithubRef(parsed.data.missionId);
   if (!ref || ref.number < 1) return invalid();

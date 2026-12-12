@@ -179,12 +179,25 @@ async function flush(tokenFile, queuePath, expectedCode) {
 let passed = false;
 try {
   await start();
+  const home = await html("/");
+  for (const marker of ["After Hours", "Задачи на вечер", "Найти задачу"]) {
+    assert.ok(home.includes(marker), marker);
+  }
   for (const [path, marker] of [
-    ["/", "After Hours"],
-    ["/list", "The list"],
+    ["/list", "Найти проект"],
     ["/log", "Night log"],
   ]) {
     assert.ok((await html(path)).includes(marker), path);
+  }
+  for (const path of [
+    "/m/dev/project/1e3",
+    "/m/dev/project/0",
+    "/r/@invalid/project",
+    "/no-page-here",
+  ]) {
+    const response = await request(path);
+    assert.equal(response.status, 404, path);
+    assert.match(await response.text(), /Страница не найдена/);
   }
   const issueId = "smoke/web-discovery-fixture#23";
   const issueParam = encodeURIComponent(issueId);
@@ -199,7 +212,10 @@ try {
     assert.equal(feedback.headers.get("cache-control"), "no-store");
     assert.equal(feedback.headers.get("referrer-policy"), "no-referrer");
     const form = new URL(feedback.headers.get("location"));
-    assert.equal(form.origin + form.pathname, "https://github.com/Leshabeats/after-hours/issues/new");
+    assert.equal(
+      form.origin + form.pathname,
+      "https://github.com/Leshabeats/after-hours/issues/new",
+    );
     assert.equal(form.searchParams.get("title"), `[Бета] ${label}`);
     const body = form.searchParams.get("body");
     assert.ok(body.includes(`### Экран\n${label}`));
@@ -211,7 +227,9 @@ try {
   }
   assert.ok((await html("/connect")).includes('href="/api/feedback?screen=connect"'));
   for (const mission of ["smoke/private-feedback-fixture#1", "smoke/unknown#1", "secret?token=x"]) {
-    const feedback = await request(`/api/feedback?screen=connect&mission=${encodeURIComponent(mission)}`);
+    const feedback = await request(
+      `/api/feedback?screen=connect&mission=${encodeURIComponent(mission)}`,
+    );
     assert.equal(feedback.status, 303);
     const form = new URL(feedback.headers.get("location"));
     const body = form.searchParams.get("body");
@@ -239,7 +257,10 @@ try {
   assert.equal((await sendChoice(anonymousChoice, "https://wrong.example")).status, 403);
   assert.deepEqual(
     (await db.query("SELECT id, signed_in FROM beta_mission_choices ORDER BY id")).rows,
-    [{ id: signedChoice, signed_in: true }, { id: anonymousChoice, signed_in: false }],
+    [
+      { id: signedChoice, signed_in: true },
+      { id: anonymousChoice, signed_in: false },
+    ],
   );
   console.log("PASS mission choices distinguish session presence and deduplicate delivery");
   assert.equal((await request("/api/auth/github")).status, 503);
@@ -315,6 +336,10 @@ try {
       },
     ],
   });
+  const feed = await html("/");
+  assert.ok(feed.includes('href="/m/smoke/web-discovery-fixture/23"'));
+  assert.ok(feed.includes("Permission test fails for cross-origin frames"));
+  assert.ok(!feed.includes("eza-community/eza"));
   const webPage = await html("/list?cat=web&tag=web-tests&view=active&lang=TypeScript");
   assert.ok(webPage.includes('href="/r/smoke/web-discovery-fixture"'));
   const indexedMissionPath = "/m/smoke/web-discovery-fixture/23";
@@ -374,7 +399,11 @@ try {
   });
   assert.equal(mcpTools.status, 200);
   assert.equal((await mcpTools.json()).result.tools.length, 6);
-  const catalogUser = { ...user, id: "smoke-catalog-researcher", login: "after-hours-catalog-smoke" };
+  const catalogUser = {
+    ...user,
+    id: "smoke-catalog-researcher",
+    login: "after-hours-catalog-smoke",
+  };
   await upsertUser(db, catalogUser);
   const { token: catalogToken } = await createPostgresResearch(db).createGrant(
     catalogUser.id,
@@ -452,7 +481,7 @@ try {
   );
   assert.ok((await html("/fate?cat=games&tag=steamos")).includes("GameDev"));
   console.log("PASS GameDev empty bootstrap, persisted snapshot, delayed freshness and tag filter");
-  assert.equal((await db.query("SELECT COUNT(*) AS n FROM schema_migrations")).rows[0].n, 7);
+  assert.equal((await db.query("SELECT COUNT(*) AS n FROM schema_migrations")).rows[0].n, 8);
   assert.equal((await journal.list(user.id)).length, 1);
   assert.equal((await createPostgresUsage(db).list(user.id))[0].inputTokens, 7);
   const usageBody = {
@@ -596,7 +625,7 @@ try {
   assert.ok((await html(`/u/${user.login}`)).includes(body.report.findings));
   await repo.revokeGrant(user.id, ownerGrant.grant.id, Date.now());
   assert.equal((await post(body, ownerGrant.token)).status, 401);
-  assert.equal((await db.query("SELECT COUNT(*) AS n FROM schema_migrations")).rows[0].n, 7);
+  assert.equal((await db.query("SELECT COUNT(*) AS n FROM schema_migrations")).rows[0].n, 8);
   console.log(
     "PASS incomplete runs stay unpublished, unpublish in both views, grant revocation, PostgreSQL persistence",
   );

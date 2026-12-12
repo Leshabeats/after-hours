@@ -1,19 +1,19 @@
-import { useEffect, useState } from "react";
-import { useNightLog } from "@/lib/night-log";
+import { useEffect } from "react";
+import { DEVICE_LOG, syncDevice, useNightLog } from "@/lib/night-log";
 
-export function useHydrated() {
-  const [hydrated, setHydrated] = useState(() => {
-    if (typeof window === "undefined") return false;
-    return useNightLog.persist.hasHydrated();
-  });
-
+export function useDeviceJournal() {
+  const journal = useNightLog();
   useEffect(() => {
-    if (useNightLog.persist.hasHydrated()) {
-      setHydrated(true);
-      return;
+    syncDevice();
+    function changed(event: StorageEvent) {
+      if (event.key === DEVICE_LOG || !event.key) syncDevice();
     }
-    return useNightLog.persist.onFinishHydration(() => setHydrated(true));
+    window.addEventListener("storage", changed);
+    window.addEventListener("pageshow", syncDevice);
+    return () => {
+      window.removeEventListener("storage", changed);
+      window.removeEventListener("pageshow", syncDevice);
+    };
   }, []);
-
-  return hydrated;
+  return journal;
 }

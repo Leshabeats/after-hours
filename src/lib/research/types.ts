@@ -1,3 +1,4 @@
+export const mcpThreadPattern = /^mcp_[a-f0-9]{48}$/;
 export const RUN_STATUSES = [
   "in_progress",
   "waiting",
@@ -86,6 +87,13 @@ export type ConnectorGrant = {
 
 /** `model` and `report` stay undefined when the request left them out. */
 export type ResearchDelivery = {
+  /** Trusted server-side hints only; never part of the delivery fingerprint. */
+  title?: string;
+  expectedRevision?: number;
+  expectedJournalRevision?: string;
+  requestStartedAt?: number;
+  /** A closed public task may rejoin active work but cannot create a new run. */
+  joinOnly?: boolean;
   threadId: string;
   missionId: string;
   owner: string;

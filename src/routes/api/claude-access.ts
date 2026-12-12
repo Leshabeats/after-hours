@@ -10,9 +10,13 @@ export const Route = createFileRoute("/api/claude-access")({
         const origin = appOrigin(request);
         if (!origin) return response({ error: "temporarily_unavailable" }, 503);
         if (request.headers.get("origin") !== origin) return response({ error: "forbidden" }, 403);
-        const { readSessionFromRequest } = await import("@/lib/auth/session");
-        const user = readSessionFromRequest(request);
-        if (!user) return response({ error: "unauthorized" }, 401);
+        const { readJournalSession } = await import("@/lib/auth/session");
+        const session = readJournalSession(request);
+        if (!session) return response({ error: "unauthorized" }, 401);
+        const expected = request.headers.get("x-after-hours-session");
+        if (expected !== null && expected !== session.sessionTag)
+          return response({ error: "session_changed" }, 409);
+        const { user } = session;
         const { getResearchRepo } = await import("@/lib/auth/db");
         const { mcp, telemetry } = await getResearchRepo().createClaudeGrants(
           user.id,

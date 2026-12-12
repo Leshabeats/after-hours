@@ -19,12 +19,14 @@ const RETAIN_RUNS = 30;
 const LOCK = "discovery:sync";
 // An explicit revocation blocks the stable identity across every world. Legacy
 // observations without visibility only block the world that owns the old row.
-const BLOCKED_REPOSITORIES = `SELECT id FROM discovery_repositories
+export const blockedRepositories = (world: "$1" | "s.id") => `SELECT id FROM discovery_repositories
   WHERE observation->>'isPublic' = 'false'
-     OR (world_id = $1 AND (
+     OR (world_id = ${world} AND (
        observation->>'isPublic' IS DISTINCT FROM 'true'
        OR observation->'license' = 'null'::jsonb
      ))`;
+
+const BLOCKED_REPOSITORIES = blockedRepositories("$1");
 
 export class DiscoveryLeaseLostError extends Error {
   constructor() {
@@ -345,15 +347,28 @@ export function createPostgresDiscovery(
     },
     async snapshot() {
       const row = (
-        await pool.query<{ snapshot: DiscoverySnapshot; blocked_ids: string[] }>(
+        await pool.query<{
+          snapshot: DiscoverySnapshot;
+          blocked_ids: string[];
+          unavailable: string[];
+        }>(
           `
-        SELECT r.snapshot, ARRAY(${BLOCKED_REPOSITORIES}) AS blocked_ids
+        SELECT r.snapshot, ARRAY(${BLOCKED_REPOSITORIES}) AS blocked_ids,
+        ARRAY(SELECT repo_id||'#'||number FROM task_availability WHERE snapshot_id=r.id AND NOT available) AS unavailable
         FROM discovery_runs r JOIN discovery_sync_state s ON s.published_run_id = r.id
         WHERE s.id = $1 AND r.world_id = $1 AND r.status = 'completed'`,
           [worldId],
         )
       ).rows[0];
-      return publicSnapshot(row?.snapshot ?? null, row?.blocked_ids);
+      const result = publicSnapshot(row?.snapshot ?? null, row?.blocked_ids);
+      if (result && row?.unavailable.length) {
+        const hidden = new Set(row.unavailable);
+        for (const card of result.cards) {
+          if (card.issues)
+            card.issues = card.issues.filter((issue) => !hidden.has(card.id + "#" + issue.number));
+        }
+      }
+      return result;
     },
   };
 }

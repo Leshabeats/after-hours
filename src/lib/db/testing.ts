@@ -4,7 +4,7 @@ import type { Pool } from "pg";
 import { createPool } from "./postgres.ts";
 import { migrate } from "./migrate.ts";
 
-export async function isolatedDatabase() {
+export async function isolatedDatabase(through?: string) {
   // Never fall back to DATABASE_URL or load .env.local in tests.
   const value = process.env.TEST_DATABASE_URL;
   if (!value) throw new Error("TEST_DATABASE_URL is required; tests never use DATABASE_URL.");
@@ -29,7 +29,7 @@ export async function isolatedDatabase() {
     }
   }
   try {
-    await migrate(pool);
+    await migrate(pool, through);
   } catch (error) {
     await close();
     throw error;
@@ -37,9 +37,9 @@ export async function isolatedDatabase() {
   return { pool, connectionString: url.toString(), close };
 }
 
-export function postgresTest(name: string, run: (pool: Pool) => Promise<void>) {
+export function postgresTest(name: string, run: (pool: Pool) => Promise<void>, through?: string) {
   it(name, { skip: !process.env.TEST_DATABASE_URL }, async () => {
-    const db = await isolatedDatabase();
+    const db = await isolatedDatabase(through);
     try {
       await run(db.pool);
     } finally {

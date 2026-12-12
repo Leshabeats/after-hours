@@ -1,49 +1,42 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import {
-  dropNight,
-  getAuthSnapshot,
-  importDeviceJournal,
-  setNightStatus,
-  signOut,
-  takeNight,
-} from "@/lib/journal/api";
+import { changeJournal, getAuthSnapshot, importDeviceJournal, signOut } from "@/lib/journal/api";
 import {
   decideDeviceJournalUpload,
   MAX_DEVICE_IMPORT,
   readDeviceUploadFlag,
   writeDeviceUploadFlag,
 } from "@/lib/journal/import";
-import type { AuthSnapshot, LogEntry, LogStatus } from "@/lib/journal/types";
-import { entryFromMission } from "@/lib/journal/types";
+import {
+  entryFromMission,
+  entryKey,
+  type AuthSnapshot,
+  type JournalChange,
+  type LogEntry,
+  type LogStatus,
+} from "@/lib/journal/types";
+import { AccountContext, useAccount, type RefreshOptions } from "@/lib/use-account";
 import type { Mission } from "@/lib/kinds";
-import { useNightLog } from "@/lib/night-log";
-import { useHydrated } from "@/lib/use-hydrated";
+import { updateDevice } from "@/lib/night-log";
+import { useDeviceJournal } from "@/lib/use-hydrated";
 import { cn } from "@/lib/utils";
 
-type AccountContextValue = {
-  configured: boolean;
-  user: AuthSnapshot["user"];
-  entries: LogEntry[];
-  source: "account" | "device";
-  take: (mission: Mission) => Promise<void>;
-  setStatus: (id: string, status: LogStatus) => Promise<void>;
-  drop: (id: string) => Promise<void>;
-  signOutUser: () => Promise<void>;
-};
+const notice = "after-hours-account-change";
+const pulse = "after-hours-account-check";
+const refreshMs = 20_000;
 
-const AccountContext = createContext<AccountContextValue | null>(null);
+function announce(scope: RefreshOptions["scope"] = "journal") {
+  // Invalidation only. Never send journal contents, account ids or session tags to another tab.
+  try {
+    localStorage.setItem(notice, scope + "-" + crypto.randomUUID());
+  } catch {
+    /* Focus and visible-tab refresh remain available. */
+  }
+}
 
+const stale = "Задача изменилась в другом окне. Загружена свежая версия.";
 export function AccountProvider({
   initial,
   children,
@@ -51,167 +44,264 @@ export function AccountProvider({
   initial: AuthSnapshot;
   children: ReactNode;
 }) {
-  const localEntries = useNightLog((s) => s.entries);
-  const localTake = useNightLog((s) => s.take);
-  const localSetStatus = useNightLog((s) => s.setStatus);
-  const localDrop = useNightLog((s) => s.drop);
-  const hydrated = useHydrated();
+  const device = useDeviceJournal();
+  const router = useRouter();
   const [snapshot, setSnapshot] = useState(initial);
-  const [uploadAttempt, setUploadAttempt] = useState(0);
-  const uploadUserRef = useRef<string | null>(null);
-  const uploadGate = useRef<Promise<void>>(Promise.resolve());
+  const latest = useRef(initial);
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const active = useRef(new Set<string>());
+  const [busy, setBusy] = useState(new Set<string>());
+  const imported = useRef(false);
+  const leaving = useRef(false);
+
+  // Reads, imports and button mutations in this tab commit in order. A cross-tab
+  // invalidation arriving during a save is queued after it, never dropped.
+  const enqueue = useCallback(<T,>(work: () => Promise<T>) => {
+    const next = queue.current.then(work);
+    queue.current = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }, []);
+  const accept = useCallback((next: AuthSnapshot) => {
+    if (leaving.current) return;
+    latest.current = next;
+    setSnapshot(next);
+  }, []);
+  const reloadSession = useCallback(() => {
+    if (leaving.current) return;
+    leaving.current = true;
+    window.location.reload();
+  }, []);
+
+  const refresh = useCallback(
+    ({ broadcast = false, scope = "journal" }: RefreshOptions = {}) =>
+      enqueue(async () => {
+        if (leaving.current) return;
+        const before = latest.current;
+        try {
+          const next = await getAuthSnapshot();
+          if (before.sessionTag !== next.sessionTag) return reloadSession();
+          if (next.unavailable) {
+            accept({ ...before, unavailable: true });
+            return;
+          }
+          const changed = JSON.stringify(before.entries) !== JSON.stringify(next.entries);
+          if (changed || before.unavailable) accept(next);
+          if (changed || scope !== "journal") {
+            if (broadcast) announce(scope);
+            // Publication and interrupted runs can arrive via MCP with no browser navigation.
+            const path = window.location.pathname;
+            if (
+              (/^\/(m|u)\//.test(path) && (changed || scope === "reports")) ||
+              (scope === "details" && /^\/log\/?$/.test(path))
+            ) {
+              await router
+                .invalidate({ filter: (match) => match.routeId !== "__root__" })
+                .catch(() => {
+                  toast("Не удалось обновить страницу. Повтори попытку.");
+                });
+            }
+          }
+        } catch {
+          if (before.user) accept({ ...before, unavailable: true });
+        }
+      }),
+    [accept, enqueue, reloadSession, router],
+  );
 
   useEffect(() => {
-    if (!hydrated) return;
-    const user = snapshot.user;
-    if (!user) {
-      uploadUserRef.current = null;
-      return;
+    if (!initial.configured && !initial.user) return;
+    function sync(e: StorageEvent) {
+      if (e.key === notice || !e.key) {
+        const scope = e.newValue?.startsWith("reports-")
+          ? "reports"
+          : e.newValue?.startsWith("details-")
+            ? "details"
+            : "journal";
+        void refresh({ scope });
+      }
     }
-    const storage = typeof localStorage === "undefined" ? null : localStorage;
-    const serverCount = snapshot.entries?.length ?? 0;
+    function focus() {
+      if (!document.hidden) void refresh({ broadcast: true });
+    }
+    function onPage(e: PageTransitionEvent) {
+      if (e.persisted) focus();
+    }
+    async function poll() {
+      if (!latest.current.user || document.hidden) return;
+      const activeRun = latest.current.entries?.some(
+        (entry) => entry.researchStatus === "in_progress" || entry.researchStatus === "waiting",
+      );
+      if (!activeRun && !/^\/(m\/|log(?:\/|$))/.test(window.location.pathname)) return;
+      async function check() {
+        try {
+          const last = Number(localStorage.getItem(pulse));
+          const now = Date.now();
+          if (now >= last && now - last < refreshMs - 500) return;
+          localStorage.setItem(pulse, String(now));
+        } catch {
+          /* Storage may be unavailable. */
+        }
+        await refresh({ broadcast: true });
+      }
+      if (navigator.locks)
+        await navigator.locks.request(pulse, { ifAvailable: true }, (lock) =>
+          lock ? check() : undefined,
+        );
+      else await check();
+    }
+    const interval = setInterval(() => void poll(), refreshMs);
+    window.addEventListener("storage", sync);
+    window.addEventListener("focus", focus);
+    window.addEventListener("pageshow", onPage);
+    document.addEventListener("visibilitychange", focus);
+    if (initial.user) announce();
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("storage", sync);
+      window.removeEventListener("focus", focus);
+      window.removeEventListener("pageshow", onPage);
+      document.removeEventListener("visibilitychange", focus);
+    };
+  }, [initial.configured, initial.user, refresh]);
+
+  useEffect(() => {
+    const { user, sessionTag } = snapshot;
+    if (
+      !device.ready ||
+      device.unavailable ||
+      snapshot.unavailable ||
+      !user ||
+      !sessionTag ||
+      imported.current
+    )
+      return;
+    imported.current = true;
     const decision = decideDeviceJournalUpload({
       signedIn: true,
-      serverCount,
-      localCount: localEntries.length,
-      alreadyAttempted:
-        uploadUserRef.current === user.id || readDeviceUploadFlag(user.id, storage),
+      serverCount: snapshot.entries?.length ?? 0,
+      localCount: device.entries.length,
+      alreadyAttempted: readDeviceUploadFlag(user.id, localStorage),
     });
     if (decision === "skip") return;
     if (decision === "keep-server") {
-      uploadUserRef.current = user.id;
-      writeDeviceUploadFlag(user.id, storage);
+      writeDeviceUploadFlag(user.id, localStorage);
       return;
     }
-
-    uploadUserRef.current = user.id;
-    const truncated = localEntries.length > MAX_DEVICE_IMPORT;
-    const payload = localEntries.slice(0, MAX_DEVICE_IMPORT);
-    let release = () => {};
-    uploadGate.current = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    void importDeviceJournal({ data: { entries: payload } })
-      .then((result) => {
-        if (uploadUserRef.current !== user.id) return;
-        if (result.ok === "anonymous") {
-          uploadUserRef.current = null;
-          return;
-        }
-        if (result.ok === "imported") {
-          writeDeviceUploadFlag(user.id, storage);
-          if (truncated) {
-            toast(`С устройства перенесены последние ${MAX_DEVICE_IMPORT} ночей.`);
-          }
-          if (result.skipped > 0) {
-            toast("Часть ночей с устройства не прошла проверку и осталась локально.");
-          }
-        }
-        setSnapshot((prev) => {
-          if (prev.user?.id !== user.id) return prev;
-          return { ...prev, entries: result.entries };
+    void enqueue(async () => {
+      if (leaving.current) return;
+      try {
+        const result = await importDeviceJournal({
+          data: { sessionTag, journal: { entries: device.entries.slice(0, MAX_DEVICE_IMPORT) } },
         });
-      })
-      .catch(() => {
-        if (uploadUserRef.current === user.id) uploadUserRef.current = null;
-        toast("Не удалось перенести журнал с устройства.");
-        setUploadAttempt((n) => n + 1);
-      })
-      .finally(release);
-  }, [hydrated, snapshot.user, snapshot.entries, localEntries, uploadAttempt]);
-
-  const source: AccountContextValue["source"] = snapshot.user
-    ? "account"
-    : "device";
-  const entries = useMemo(() => {
-    if (source === "account") return snapshot.entries ?? [];
-    return hydrated ? localEntries : [];
-  }, [source, snapshot.entries, hydrated, localEntries]);
-
-  const take = useCallback(
-    async (mission: Mission) => {
-      await uploadGate.current;
-      const result = await takeNight({ data: entryFromMission(mission) });
-      if (result.ok === "anonymous") {
-        localTake(mission);
-        return;
+        if (result.ok === "session") return reloadSession();
+        writeDeviceUploadFlag(user.id, localStorage);
+        accept({ ...latest.current, entries: result.entries });
+        if (result.ok === "imported") {
+          announce();
+          if (device.entries.length > MAX_DEVICE_IMPORT)
+            toast("Перенесены последние " + MAX_DEVICE_IMPORT + " задач с устройства.");
+          if (result.skipped) toast("Некоторые записи остались на устройстве.");
+        }
+      } catch {
+        // One attempt per mount. Never retry in a tight effect loop.
+        toast("Не удалось перенести журнал с устройства. Повтори после перезагрузки.");
       }
-      setSnapshot((prev) => ({ ...prev, entries: result.entries }));
+    });
+  }, [device, snapshot, enqueue, accept, reloadSession]);
+
+  const mutate = useCallback(
+    (change: JournalChange) => {
+      const key = entryKey(change.action === "take" ? change.entry.id : change.id);
+      if (active.current.has(key) || leaving.current) return Promise.resolve(false);
+      active.current.add(key);
+      setBusy(new Set(active.current));
+      return enqueue(async () => {
+        try {
+          if (leaving.current) return false;
+          const current = latest.current;
+          if (!current.user) {
+            const ok = await updateDevice(change);
+            if (!ok) toast(stale);
+            return ok;
+          }
+          if (!current.sessionTag || current.unavailable) throw new Error("Journal not ready");
+          const response = await changeJournal({
+            data: { change, sessionTag: current.sessionTag },
+          });
+          if (response.ok === "session") {
+            reloadSession();
+            return false;
+          }
+          accept({ ...current, entries: response.entries });
+          if (response.ok === "conflict") {
+            toast(stale);
+            return false;
+          }
+          announce();
+          return true;
+        } catch {
+          toast("Не удалось изменить журнал. Проверь соединение и попробуй ещё раз.");
+          return false;
+        } finally {
+          active.current.delete(key);
+          setBusy(new Set(active.current));
+        }
+      });
     },
-    [localTake],
+    [accept, enqueue, reloadSession],
   );
 
-  const setStatus = useCallback(
-    async (id: string, status: LogStatus) => {
-      await uploadGate.current;
-      const result = await setNightStatus({ data: { id, status } });
-      if (result.ok === "anonymous") {
-        localSetStatus(id, status);
-        return;
-      }
-      if (result.ok === "account") {
-        setSnapshot((prev) => ({ ...prev, entries: result.entries }));
-      }
-    },
-    [localSetStatus],
+  const signOutUser = useCallback(
+    () =>
+      enqueue(async () => {
+        const { sessionTag } = latest.current;
+        if (!sessionTag || leaving.current) return;
+        try {
+          await signOut({ data: { sessionTag } });
+          announce();
+          reloadSession();
+        } catch {
+          toast("Не удалось выйти. Попробуй ещё раз.");
+        }
+      }),
+    [enqueue, reloadSession],
   );
 
-  const drop = useCallback(
-    async (id: string) => {
-      await uploadGate.current;
-      const result = await dropNight({ data: { id } });
-      if (result.ok === "anonymous") {
-        localDrop(id);
-        return;
-      }
-      if (result.ok === "account") {
-        setSnapshot((prev) => ({ ...prev, entries: result.entries }));
-      }
-    },
-    [localDrop],
+  const entries = useMemo(
+    () => (snapshot.user ? (snapshot.entries ?? []) : device.entries),
+    [device.entries, snapshot.entries, snapshot.user],
   );
-
-  const signOutUser = useCallback(async () => {
-    await signOut();
-    const next = await getAuthSnapshot();
-    setSnapshot(next);
-  }, []);
-
+  const byId = useMemo(() => new Map(entries.map((e) => [entryKey(e.id), e])), [entries]);
   const value = useMemo(
     () => ({
       configured: snapshot.configured,
       user: snapshot.user,
+      ready: device.ready,
+      sessionTag: snapshot.sessionTag,
+      source: snapshot.user ? ("account" as const) : ("device" as const),
       entries,
-      source,
-      take,
-      setStatus,
-      drop,
+      byId,
+      unavailable: snapshot.user ? !!snapshot.unavailable : device.unavailable,
+      busy,
       signOutUser,
+      refresh,
+      take: (mission: Mission, resumeAt?: number) =>
+        mutate({ action: "take", entry: entryFromMission(mission), resumeAt }),
+      setStatus: (entry: LogEntry, status: LogStatus) =>
+        mutate({ action: "set", id: entry.id, status, expected: entry.revision ?? "0" }),
+      interrupt: (entry: LogEntry) =>
+        mutate({ action: "interrupt", id: entry.id, expected: entry.revision ?? "0" }),
+      drop: (entry: LogEntry) =>
+        mutate({ action: "drop", id: entry.id, expected: entry.revision ?? "0" }),
     }),
-    [
-      snapshot.configured,
-      snapshot.user,
-      entries,
-      source,
-      take,
-      setStatus,
-      drop,
-      signOutUser,
-    ],
+    [busy, device, mutate, signOutUser, refresh, snapshot, entries, byId],
   );
 
   return <AccountContext.Provider value={value}>{children}</AccountContext.Provider>;
 }
-
-/** Hook is exported next to the provider on purpose. */
-export function useAccount() {
-  const value = useContext(AccountContext);
-  if (!value) {
-    throw new Error("useAccount must be used inside AccountProvider");
-  }
-  return value;
-}
-
 export function AccountControl({ className }: { className?: string }) {
   const { configured, user, signOutUser } = useAccount();
   if (!configured && !user) return null;
@@ -220,17 +310,9 @@ export function AccountControl({ className }: { className?: string }) {
     return (
       <div className={cn("flex items-center gap-2", className)}>
         {user.avatarUrl ? (
-          <img
-            src={user.avatarUrl}
-            alt=""
-            className="size-7 rounded-full"
-            width={28}
-            height={28}
-          />
+          <img src={user.avatarUrl} alt="" className="size-7 rounded-full" width={28} height={28} />
         ) : null}
-        <span className="hidden font-mono text-xs text-muted sm:inline">
-          {user.login}
-        </span>
+        <span className="hidden font-mono text-xs text-muted sm:inline">{user.login}</span>
         <Button type="button" size="sm" variant="quiet" onClick={() => void signOutUser()}>
           Выйти
         </Button>
@@ -243,8 +325,4 @@ export function AccountControl({ className }: { className?: string }) {
       <a href="/api/auth/github">Войти</a>
     </Button>
   );
-}
-
-export function notifyTaken() {
-  toast("Ночь записана в журнал");
 }

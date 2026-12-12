@@ -1,6 +1,6 @@
 import { sumResearchSpend, type TurnSpend } from "./accounting.ts";
 import { emptyHistory, type GithubHistory } from "./github-watch.ts";
-import type { ResearchReport, ResearchRun } from "./types.ts";
+import { mcpThreadPattern, type ResearchReport, type ResearchRun } from "./types.ts";
 
 export type ReportAuthor = {
   login: string;
@@ -18,6 +18,7 @@ export type PublicReport = {
   isPr: boolean;
   author: ReportAuthor;
   owned: boolean;
+  revision?: number;
   model: string | null;
   publishedAt: number | null;
   report: ResearchReport;
@@ -30,6 +31,8 @@ export type MissionBoard = {
   publicSpend: TurnSpend;
   hidden: PublicReport[];
   viewerSpend: TurnSpend | null;
+  /** Only the viewer's currently active run. Never pass a thread id to the browser. */
+  resumeAt?: number;
 };
 
 export type AuthorBoard = {
@@ -84,6 +87,7 @@ function toCard(
     isPr: run.isPr,
     author: { login: author.login, name: author.name, avatarUrl: author.avatarUrl },
     owned: viewerId != null && run.userId === viewerId,
+    ...(viewerId === run.userId ? { revision: run.updatedAt } : {}),
     model: run.model,
     publishedAt: run.publishedAt,
     report: run.report,
@@ -134,10 +138,17 @@ export function buildMissionBoard(
           })
           .sort(byNewest);
   const own = viewerId == null ? [] : matching.filter((run) => run.userId === viewerId);
+  // Match latest_mcp_runs. A terminal run supersedes older unfinished 007 rows.
+  const latest = own
+    .filter((r) => mcpThreadPattern.test(r.threadId))
+    .sort((a, b) => b.createdAt - a.createdAt || (a.id > b.id ? -1 : a.id < b.id ? 1 : 0))[0];
   return {
     reports,
     publicSpend: sumResearchSpend(published),
     hidden,
+    ...(latest?.status === "in_progress" || latest?.status === "waiting"
+      ? { resumeAt: latest.createdAt }
+      : {}),
     viewerSpend: own.length === 0 ? null : sumResearchSpend(own),
   };
 }

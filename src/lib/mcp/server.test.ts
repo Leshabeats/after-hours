@@ -213,12 +213,18 @@ it("MCP: read tools share recent public metadata and always fetch the issue anon
     if (!isPublic) return new Response(null, { status: 404 });
     return Response.json({
       number: Number(String(url).split("/").at(-1)),
+      state: "open",
       title: `Issue read ${issueReads}`,
       repository_url: "https://api.github.com/repos/fixture/public",
     });
   };
   const read = createPublicMissionReader(fetcher, () => now);
-  await Promise.all([read("fixture/public#7"), read("Fixture/Public#8")]);
+  await Promise.all([
+    read("fixture/public#7"),
+    read("Fixture/Public#8"),
+    read("Fixture/Public#7"),
+    read(task.url),
+  ]);
   assert.equal(repoChecks, 1);
   assert.equal(issueReads, 2);
   isPublic = false;
@@ -340,4 +346,216 @@ it("MCP: uses the published topic selection and rechecks current repository and 
   assert.deepEqual(await findMissions(input, fetcher, load), []);
   unavailable = true;
   await assert.rejects(findMissions(input, fetcher, load), /GitHub data is unavailable/);
+});
+
+async function duplicateStarts(repo: ResearchRepo) {
+  let online = true;
+  const a = await client(repo, "author", async () => {
+    if (!online) throw new Error("offline");
+    return task;
+  });
+  const b = await client(repo, "author");
+  const other = await client(repo, "reader");
+  const ids = Array.from({ length: 12 }, () => randomUUID());
+  const start = async (peer: typeof a, id: string, mission = task.missionId) => {
+    const response = await peer.sdk.callTool({
+      name: "start_research",
+      arguments: { mission, request_id: id },
+    });
+    assert.ok(!response.isError, JSON.stringify(response));
+    return response.structuredContent as {
+      run_id: string;
+      status: string;
+      already_active?: boolean;
+    };
+  };
+  try {
+    const group = await Promise.all(
+      ids.map((id, i) => start(i % 2 ? a : b, id, i % 2 ? task.missionId : task.url.toUpperCase())),
+    );
+    const id = group[0].run_id;
+    assert.ok(id);
+    assert.equal(new Set(group.map((r) => r.run_id)).size, 1);
+    assert.equal(group.filter((r) => !r.already_active).length, 1);
+    assert.notEqual((await start(other, ids[0])).run_id, id);
+    await a.sdk.callTool({ name: "update_research", arguments: { run_id: id, status: "waiting" } });
+    const duplicate = await start(b, randomUUID());
+    assert.equal(duplicate.run_id, id);
+    assert.equal(duplicate.status, "waiting");
+    const results = await Promise.all(
+      [a, b].map((peer) =>
+        peer.sdk.callTool({ name: "submit_report", arguments: { run_id: id, report } }),
+      ),
+    );
+    assert.ok(results.every((r) => !r.isError));
+    assert.deepEqual(
+      results.map((r) => (r.structuredContent as { replay: boolean }).replay).sort(),
+      [false, true],
+    );
+    assert.equal(
+      (await repo.missionBoard(task.owner, task.repo, task.number, null)).reports.length,
+      1,
+    );
+    online = false;
+    for (const request of ids) {
+      const retry = await start(a, request);
+      assert.equal(retry.run_id, id);
+      assert.equal(retry.status, "completed");
+    }
+    const newRun = await start(b, randomUUID());
+    assert.notEqual(newRun.run_id, id);
+    assert.equal((await start(a, ids[1])).run_id, id);
+  } finally {
+    await Promise.all([a, b, other].map((peer) => peer.sdk.close()));
+  }
+}
+
+it("MCP: two clients with different request ids join one active run per user", () =>
+  duplicateStarts(createMemoryResearch()));
+postgresTest(
+  "MCP: distinct start UUIDs share a run, retries remain bound after publication and deliberate repeats",
+  async (pool) => {
+    await duplicateStarts(createPostgresResearch(pool));
+    const counts = (
+      await pool.query(
+        "SELECT count(*) AS total, count(*) FILTER(WHERE published_at IS NOT NULL) AS published FROM research_runs",
+      )
+    ).rows[0];
+    assert.deepEqual(counts, { total: 3, published: 1 });
+  },
+);
+
+it("MCP shares only simultaneous anonymous public checks across clients", async () => {
+  let calls = 0;
+  let closed = false;
+  const fetcher: typeof fetch = async (input, init) => {
+    calls++;
+    assert.equal(new Headers(init?.headers).has("Authorization"), false);
+    return Response.json(
+      String(input).endsWith("/issues/7")
+        ? {
+            number: 7,
+            title: "Fixture",
+            state: closed ? "closed" : "open",
+            repository_url: "https://api.github.com/repos/fixture/public",
+          }
+        : { private: false, visibility: "public" },
+    );
+  };
+  const tasks = await Promise.all(
+    Array.from({ length: 12 }, (_, i) => publicMission(i % 2 ? task.url : task.missionId, fetcher)),
+  );
+  assert.ok(tasks.every((result) => !result.closed));
+  assert.equal(calls, 2);
+  closed = true;
+  assert.ok((await publicMission(task.missionId, fetcher)).closed);
+  assert.equal(calls, 4);
+});
+
+async function joinAfterClosure(repo: ResearchRepo) {
+  let closed = false;
+  let unavailable = false;
+  const mission = async () => {
+    if (unavailable) throw new Error("GitHub unavailable");
+    return { ...task, closed };
+  };
+  const a = await client(repo, "owner", mission);
+  const b = await client(repo, "owner", mission);
+  const foreign = await client(repo, "reader", mission);
+  const start = (peer: typeof a, request_id: string) =>
+    peer.sdk.callTool({
+      name: "start_research",
+      arguments: { mission: task.missionId, request_id },
+    });
+  try {
+    const started = await start(a, randomUUID());
+    const run_id = (started.structuredContent as { run_id: string }).run_id;
+    closed = true;
+    const request = randomUUID();
+    const both = await Promise.all([start(b, request), start(a, randomUUID())]);
+    for (const joined of both)
+      assert.deepEqual(joined.structuredContent, {
+        run_id,
+        status: "in_progress",
+        already_active: true,
+      });
+    const denied = await start(foreign, request);
+    assert.ok(denied.isError);
+    assert.match(JSON.stringify(denied), /closed/);
+    assert.ok(!JSON.stringify(denied).includes(run_id));
+    await a.sdk.callTool({ name: "update_research", arguments: { run_id, status: "waiting" } });
+    const waiting = await start(b, randomUUID());
+    assert.deepEqual(waiting.structuredContent, {
+      run_id,
+      status: "waiting",
+      already_active: true,
+    });
+    const published = await a.sdk.callTool({
+      name: "submit_report",
+      arguments: { run_id, report },
+    });
+    assert.ok(!published.isError, JSON.stringify(published));
+    const refused = await start(b, randomUUID());
+    assert.ok(refused.isError);
+    assert.match(JSON.stringify(refused), /closed/);
+    unavailable = true;
+    const replay = await start(b, request);
+    assert.deepEqual(replay.structuredContent, {
+      run_id,
+      status: "completed",
+      already_active: true,
+    });
+  } finally {
+    await Promise.all([a, b, foreign].map((peer) => peer.sdk.close()));
+  }
+}
+
+it("a closed issue permits only an existing active MCP run and its retries", () =>
+  joinAfterClosure(createMemoryResearch()));
+postgresTest(
+  "PostgreSQL: joining an active run after closure survives publication and never starts another",
+  async (pool) => {
+    await joinAfterClosure(createPostgresResearch(pool));
+    assert.equal((await pool.query("SELECT count(*) FROM research_runs")).rows[0].count, 1);
+  },
+);
+
+it("MCP does not start a fresh run for a closed issue", async () => {
+  const repo = createMemoryResearch();
+  const peer = await client(repo, "owner", async () => ({ ...task, closed: true }));
+  try {
+    const result = await peer.sdk.callTool({
+      name: "start_research",
+      arguments: { mission: task.missionId, request_id: randomUUID() },
+    });
+    assert.ok(result.isError);
+    assert.match(JSON.stringify(result), /closed/);
+  } finally {
+    await peer.sdk.close();
+  }
+});
+
+it("read tools reject incomplete states and concurrent discovery checks cannot borrow a direct read", async () => {
+  let valid = false;
+  let count = 0;
+  const read = createPublicMissionReader(async (input) => {
+    if (!String(input).includes("/issues/"))
+      return Response.json({ private: false, id: 1, archived: false, license: { spdx_id: "MIT" } });
+    count++;
+    return Response.json({
+      number: 7,
+      title: "Informative bug",
+      repository_url: "https://api.github.com/repos/fixture/public",
+      state: valid ? "open" : undefined,
+    });
+  });
+  await assert.rejects(read("fixture/public#7"), /unavailable/);
+  valid = true;
+  const [direct, selection] = await Promise.allSettled([
+    read("fixture/public#7"),
+    read("fixture/public#7", { repoId: "2" }),
+  ]);
+  assert.equal(direct.status, "fulfilled");
+  assert.equal(selection.status, "rejected");
+  assert.equal(count, 2);
 });

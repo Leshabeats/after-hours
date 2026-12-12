@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { isolatedDatabase } from "../db/testing.ts";
 import { describe, it } from "node:test";
 import { usageInputSchema } from "./schema.ts";
-import { summarizeUsage } from "./stats.ts";
+import { summarizeUsage, USAGE_WEEK_MS } from "./stats.ts";
 import { createMemoryUsage, createPostgresUsage, type UsageRepo } from "./store.ts";
 import type { UsageEvent } from "./types.ts";
 
@@ -30,6 +30,13 @@ async function assertIsolation(repo: UsageRepo) {
   assert.equal(summarizeUsage(b).allTimeTokens, 9_099);
   assert.equal(summarizeUsage(a).lastHarness, "codex");
   assert.equal(summarizeUsage(b).lastHarness, "claude");
+  assert.deepEqual(await repo.summary("none"), summarizeUsage([]));
+  await repo.record("a", spend("other", 32, 42, USAGE_WEEK_MS + 2_000));
+  await repo.record("a", spend("future", 1, 8, USAGE_WEEK_MS + 3_000));
+  for (const at of [100, 2_000, USAGE_WEEK_MS + 2_000, USAGE_WEEK_MS + 2_001]) {
+    assert.deepEqual(await repo.summary("a", at), summarizeUsage(await repo.list("a"), at));
+    assert.deepEqual(await repo.summary("b", at), summarizeUsage(b, at));
+  }
 }
 
 describe("usage isolation", () => {

@@ -64,5 +64,14 @@ jobs:
       - name: Production smoke (isolated PostgreSQL, no external services)
         run: npm run test:production
 
+      - name: Browser journeys and concurrent tabs (simulated GitHub, local database)
+        run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:accounts
+
+      - name: Request and payload budgets (offline)
+        run: npm run test:performance
+
       - name: Build Vercel deployment
         run: npm run build:vercel
+
+      - name: Vercel output and image fallback (offline)
+        run: CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)" npm run test:vercel

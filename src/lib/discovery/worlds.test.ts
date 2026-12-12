@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { it } from "node:test";
 import { migrate } from "../db/migrate.ts";
 import { postgresTest } from "../db/testing.ts";
@@ -341,15 +340,7 @@ postgresTest(
 postgresTest(
   "upgrading the existing GameDev tables preserves the pointer, checkpoint and measured history",
   async (pool) => {
-    // Reconstruct the previously applied discovery schema inside the isolated test schema.
-    await pool.query(`
-    DROP TABLE discovery_sync_state, discovery_daily_metrics;
-    DROP TABLE discovery_runs, discovery_repositories;
-    DELETE FROM schema_migrations WHERE version = '006_discovery_worlds.sql'
-  `);
-    await pool.query(
-      await readFile(new URL("../../../migrations/002_discovery.sql", import.meta.url), "utf8"),
-    );
+    assert.equal((await pool.query("SELECT count(*) AS n FROM schema_migrations")).rows[0].n, 5);
     const repo = { ...stored(7), tags: ["tools" as const] };
     const snapshot = buildSnapshot([repo], [], NOW);
     await pool.query("INSERT INTO discovery_repositories VALUES ('7',$1,$1,$2)", [
@@ -386,4 +377,5 @@ postgresTest(
     assert.equal(await web.snapshot(), null);
     assert.deepEqual(await web.metrics(0), []);
   },
+  "005_claude_research_usage.sql",
 );
