@@ -14,6 +14,10 @@ export type LogEntry = {
   isPr: boolean;
   status: LogStatus;
   takenAt: number;
+  revision?: string;
+  researchStatus?: import("../research/types.ts").RunStatus;
+  published?: boolean;
+  canInterrupt?: boolean;
 };
 
 export type SessionUser = {
@@ -27,6 +31,8 @@ export type AuthSnapshot = {
   configured: boolean;
   user: SessionUser | null;
   entries: LogEntry[] | null;
+  sessionTag?: string;
+  unavailable?: boolean;
 };
 
 export function isLogStatus(value: string): value is LogStatus {
@@ -43,7 +49,7 @@ export function entryFromMission(mission: Mission, takenAt = Date.now()): LogEnt
     owner: mission.owner,
     repo: mission.repo,
     number: mission.number,
-    title: mission.title,
+    title: mission.title.slice(0, 500),
     kind: mission.kind,
     url: mission.url,
     isPr: mission.isPr,
@@ -51,3 +57,42 @@ export function entryFromMission(mission: Mission, takenAt = Date.now()): LogEnt
     takenAt,
   };
 }
+
+export const logLabels: Record<LogStatus, string> = {
+  taken: "Взято",
+  shipping: "В работе",
+  shipped: "Готово",
+};
+export function researchLabel(entry: LogEntry) {
+  switch (entry.researchStatus) {
+    case "in_progress":
+      return "Исследование идёт";
+    case "waiting":
+      return "Агент ждёт ответа";
+    case "failed":
+      return "Ошибка исследования";
+    case "interrupted":
+      return "Исследование прервано";
+    case "completed":
+      return entry.published ? "Отчёт опубликован" : "Отчёт скрыт";
+  }
+}
+
+export function entryKey(id: string) {
+  return id.toLowerCase();
+}
+export function uniqueEntries(entries: readonly LogEntry[]) {
+  const seen = new Set<string>();
+  return entries.filter((e) => {
+    const key = entryKey(e.id);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+export type JournalChange =
+  | { action: "take"; entry: LogEntry; resumeAt?: number }
+  | { action: "set"; id: string; status: LogStatus; expected: string }
+  | { action: "drop"; id: string; expected: string }
+  | { action: "interrupt"; id: string; expected: string };

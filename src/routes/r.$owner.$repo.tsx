@@ -1,19 +1,31 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { repoSearchQualifier } from "@/lib/github-slug";
+import { createFileRoute, Link, notFound } from "@tanstack/react-router";
+import { usePageFilters, useNavigationState } from "@/lib/use-filters";
+import { useMemo } from "react";
+import { ArrowLeft, ExternalLink, Star } from "lucide-react";
 import { NightShell } from "@/components/night-shell";
+import { ProjectIcon } from "@/components/task-icon";
+import { SearchField } from "@/components/search-field";
+import { RefreshButton } from "@/components/refresh-button";
+import { useRefresh } from "@/lib/use-refresh";
 import { MissionCard } from "@/components/mission-card";
 import { FilterChip } from "@/components/filter-chip";
+import { findStartingTask } from "@/lib/starting-tasks";
 import { getRepoMissions } from "@/lib/api";
 import { emptySliceMessage, freshSliceCaption } from "@/lib/issue-slice";
 import { KIND_META, KINDS, type Kind, type Mission } from "@/lib/kinds";
 
 export const Route = createFileRoute("/r/$owner/$repo")({
-  loader: ({ params }) => getRepoMissions({ data: params }),
+  loader: ({ params }) => {
+    if (!repoSearchQualifier(params.owner, params.repo)) throw notFound();
+    return getRepoMissions({ data: params });
+  },
   pendingComponent: function RepoPending() {
     return (
       <NightShell>
-        <p className="font-mono text-xs uppercase tracking-caps text-muted">Загрузка ишью</p>
+        <p className="font-mono text-xs uppercase tracking-caps text-muted">
+          Загружаем задачи проекта
+        </p>
       </NightShell>
     );
   },
@@ -22,99 +34,88 @@ export const Route = createFileRoute("/r/$owner/$repo")({
 
 function RepoPage() {
   const { owner, repo } = Route.useParams();
-  const { issues, pullRequests, issueTotal, prTotal, filterSkipped, live, profile } =
-    Route.useLoaderData();
-  const [kind, setKind] = useState<Kind | "all">("all");
+  const { catalog, catalogQuery } = useNavigationState();
+  const { value, pending, refresh } = useRefresh(
+    Route.useLoaderData(),
+    (manual) => getRepoMissions({ data: { owner, repo, refresh: manual } }),
+    5 * 60_000,
+  );
+  const { issues, pullRequests, issueTotal, prTotal, filterSkipped, live, profile } = value;
+  const [{ kind, query }, update] = usePageFilters("project", { kind: "all", query: "" });
   const why = profile.blurb && profile.blurb !== profile.description ? profile.blurb : "";
 
   return (
     <NightShell>
-      <Link to="/list" className="text-xs text-muted hover:text-fg">
-        К списку
+      <Link to="/list" search={catalog} state={{ catalogQuery }} className="night-link">
+        <ArrowLeft size={17} />К проектам
       </Link>
-      <div className="mt-6 flex gap-4">
-        <img
-          src={profile.logoUrl}
-          alt=""
-          width={56}
-          height={56}
-          className="size-14 shrink-0 rounded-lg bg-bg object-cover"
-        />
-        <div>
-          <p className="font-mono text-xs uppercase tracking-caps text-accent">{owner}</p>
-          <h1 className="mt-2 font-display text-5xl italic leading-none sm:text-6xl">{repo}</h1>
+      <div className="mission-head mb-5">
+        <ProjectIcon repo={repo} />
+        <div className="min-w-0">
+          <p className="font-mono text-sm text-muted wrap-anywhere">{owner}</p>
+          <h1 className="project-title">{repo}</h1>
         </div>
       </div>
-      <div className="mt-5 max-w-xl space-y-3 text-sm leading-relaxed">
-        {profile.description ? (
-          <p className="text-fg">
-            <span className="text-faint">Что. </span>
-            {profile.description}
-          </p>
-        ) : null}
-        {why ? (
-          <p className="text-muted">
-            <span className="text-faint">Зачем. </span>
-            {why}
-          </p>
-        ) : null}
-        <p>
-          <a
-            href={profile.url}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 text-fg underline decoration-border underline-offset-4 hover:decoration-fg"
-          >
-            Репозиторий
-            <ExternalLink className="size-3.5" aria-hidden="true" />
+      <div className="max-w-3xl leading-relaxed wrap-anywhere">
+        {profile.description && <p>{profile.description}</p>}
+        {why && <p className="mt-1 text-sm text-muted">{why}</p>}
+        <div className="mt-4 flex flex-wrap items-center gap-5 text-sm">
+          <a href={profile.url} target="_blank" rel="noreferrer" className="night-link">
+            <ExternalLink size={16} />
+            GitHub
           </a>
-          {profile.stars != null ? (
-            <span className="ml-3 font-mono text-xs text-faint">
-              {profile.stars.toLocaleString("ru-RU")} звёзд
+          {profile.stars != null && (
+            <span className="inline-flex items-center gap-2">
+              <Star size={16} />
+              {profile.stars.toLocaleString("ru-RU")}
             </span>
-          ) : null}
-        </p>
-        <p className="text-xs text-faint">
-          {live ? "Эфир GitHub открыт." : "Эфир молчит."}
-          {filterSkipped ? " Фильтр уже смёрженных фиксов пропущен: квота GitHub." : ""}
-        </p>
+          )}
+        </div>
+        {live && (issueTotal === null || prTotal === null) && (
+          <p className="mt-4 text-sm text-muted">
+            Часть данных GitHub недоступна. Обнови список позже.
+          </p>
+        )}
+        {(!live || filterSkipped) && (
+          <p className="mt-4 text-sm text-muted">
+            {!live && "GitHub не ответил. Сохранённые примеры могут быть устаревшими."}
+            {filterSkipped && " Не удалось проверить, какие задачи уже исправлены в принятых PR."}
+          </p>
+        )}
       </div>
-
-      <div className="mt-8 flex flex-wrap gap-2">
-        <FilterChip type="button" active={kind === "all"} onClick={() => setKind("all")}>
+      <div className="mt-7 flex flex-wrap gap-4 items-center justify-between">
+        <div className="flex items-center flex-wrap gap-x-5">
+          <h2 className="section-title">Задачи проекта</h2>
+          <RefreshButton label="Обновить задачи проекта" pending={pending} refresh={refresh} />
+        </div>
+        <SearchField
+          label="Название, номер или метка"
+          value={query}
+          onChange={(query) => update({ query })}
+        />
+      </div>
+      <div className="mt-4 flex flex-wrap gap-1 border-y border-border py-3">
+        <FilterChip type="button" active={kind === "all"} onClick={() => update({ kind: "all" })}>
           Все
         </FilterChip>
-        {KINDS.map((id) => {
-          const meta = KIND_META[id];
-          return (
-            <span key={id} className="group relative">
-              <FilterChip
-                type="button"
-                active={kind === id}
-                aria-label={`${meta.track}. ${meta.label}. ${meta.duty}`}
-                onClick={() => setKind(id)}
-              >
-                {meta.track}
-              </FilterChip>
-              <span
-                role="tooltip"
-                className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 hidden w-56 -translate-x-1/2 rounded-lg bg-elevated px-3 py-2 text-left shadow-border group-hover:block group-focus-within:block"
-              >
-                <span className="block font-mono text-[10px] uppercase tracking-caps text-accent">
-                  {meta.label}
-                </span>
-                <span className="mt-1 block text-xs leading-relaxed text-fg">{meta.duty}</span>
-              </span>
-            </span>
-          );
-        })}
+        {KINDS.filter((id) => [...issues, ...pullRequests].some((m) => m.kind === id)).map((id) => (
+          <FilterChip
+            key={id}
+            type="button"
+            active={kind === id}
+            onClick={() => update({ kind: id })}
+            title={KIND_META[id].track}
+          >
+            {KIND_META[id].label}
+          </FilterChip>
+        ))}
       </div>
-
       <WorkSection
         title="Ишью"
         missions={issues}
         total={issueTotal}
         kind={kind}
+        query={query}
         noOpenMessage="Открытых ишью нет."
       />
       <WorkSection
@@ -122,6 +123,7 @@ function RepoPage() {
         missions={pullRequests}
         total={prTotal}
         kind={kind}
+        query={query}
         noOpenMessage="Открытых pull request нет."
       />
     </NightShell>
@@ -133,17 +135,27 @@ function WorkSection({
   missions,
   total,
   kind,
+  query,
   noOpenMessage,
 }: {
   title: string;
   missions: Mission[];
   total: number | null;
   kind: Kind | "all";
+  query: string;
   noOpenMessage: string;
 }) {
   const shown = useMemo(
-    () => (kind === "all" ? missions : missions.filter((mission) => mission.kind === kind)),
-    [missions, kind],
+    () =>
+      missions.filter(
+        (m) =>
+          (kind === "all" || m.kind === kind) &&
+          [m.title, "#" + m.number, ...m.labels, findStartingTask(m.id)?.title]
+            .join(" ")
+            .toLowerCase()
+            .includes(query.trim().toLowerCase()),
+      ),
+    [missions, kind, query],
   );
   const caption = freshSliceCaption(missions.length, total);
 
@@ -153,12 +165,14 @@ function WorkSection({
       {caption ? <p className="mt-2 text-sm text-muted">{caption}</p> : null}
       {shown.length === 0 ? (
         <p className="mt-4 text-sm text-muted">
-          {emptySliceMessage(missions.length, total, kind !== "all", noOpenMessage)}
+          {query.trim() && missions.length
+            ? "Совпадений в этой подборке нет."
+            : emptySliceMessage(missions.length, total, kind !== "all", noOpenMessage)}
         </p>
       ) : (
-        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div className="mt-4">
           {shown.map((mission) => (
-            <MissionCard key={mission.id} mission={mission} />
+            <MissionCard key={mission.id} mission={mission} project={{ kind, query }} />
           ))}
         </div>
       )}

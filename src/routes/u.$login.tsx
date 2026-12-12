@@ -1,4 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, notFound } from "@tanstack/react-router";
+import { useReportBoard } from "@/lib/use-account";
 import { NightShell } from "@/components/night-shell";
 import { ResearchReportSection } from "@/components/research-reports";
 import { listAuthorReports, type AuthorReportLoad } from "@/lib/research/api";
@@ -7,26 +8,7 @@ const LOGIN = /^[A-Za-z0-9-]{1,39}$/;
 
 export const Route = createFileRoute("/u/$login")({
   loader: async ({ params }): Promise<AuthorReportLoad> => {
-    if (!LOGIN.test(params.login)) {
-      return {
-        ok: "ready",
-        board: {
-          login: params.login,
-          name: "",
-          avatarUrl: "",
-          reports: [],
-          publicSpend: {
-            inputTokens: null,
-            cachedInputTokens: null,
-            outputTokens: null,
-            reasoningOutputTokens: null,
-            totalTokens: null,
-            unknownTurns: 0,
-          },
-          hidden: [],
-        },
-      };
-    }
+    if (!LOGIN.test(params.login)) throw notFound();
     return listAuthorReports({ data: { login: params.login } });
   },
   component: AuthorPage,
@@ -35,7 +17,7 @@ export const Route = createFileRoute("/u/$login")({
 function AuthorPage() {
   const load = Route.useLoaderData();
   const login = Route.useParams().login;
-  const board = load.ok === "ready" ? load.board : null;
+  const board = useReportBoard(load);
   const title = board?.name || board?.login || login;
 
   return (

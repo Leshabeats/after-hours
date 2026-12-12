@@ -65,18 +65,19 @@ export function createResearchServer(deps: McpDeps, userId: string) {
     "start_research",
     {
       description:
-        "Create a research run. Supply a fresh UUID request_id once; reuse it after a lost response. Does not start a model or publish anything.",
+        "Start one research run per task and user. If already_active is true, stop here and check get_research before deciding with the user whether to resume. Do not start another agent. Supply a fresh UUID request_id once; reuse it after a lost response. Does not start a model or publish anything.",
       inputSchema: { mission: missionRef, request_id: z.string().uuid() },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
     async ({ mission, request_id }) => {
+      const requestStartedAt = Date.now();
       const id =
         "mcp_" +
         createHash("sha256")
-          .update(userId + ":" + request_id)
+          .update(userId + ":" + request_id.toLowerCase())
           .digest("hex")
           .slice(0, 48);
-      const previous = await repo.readRun(userId, id);
+      const previous = await repo.readRun(userId, id, "start");
       if (previous) {
         const ref = parseGithubRef(mission)!;
         if (
@@ -84,16 +85,34 @@ export function createResearchServer(deps: McpDeps, userId: string) {
           missionId(ref.owner, ref.repo, ref.number).toLowerCase()
         )
           throw new Error("request_id already belongs to another mission.");
-        return result({ run_id: id, status: previous.status });
+        return result({
+          run_id: previous.threadId,
+          status: previous.status,
+          ...(previous.threadId !== id ? { already_active: true } : {}),
+        });
       }
       const task = await loadMission(mission);
+      if (task.closed)
+        throw new Error("This issue or repository is closed. Select another open task.");
       const accepted = await repo.ingest(
         userId,
-        { ...task, threadId: id, status: "in_progress", turns: [], limit: null, at: Date.now() },
+        {
+          ...task,
+          requestStartedAt,
+          threadId: id,
+          status: "in_progress",
+          turns: [],
+          limit: null,
+          at: Date.now(),
+        },
         "start",
       );
       if (!accepted.ok) throw new Error("Cannot create research: " + accepted.error);
-      return result({ run_id: id, status: accepted.run.status });
+      return result({
+        run_id: accepted.run.threadId,
+        status: accepted.run.status,
+        ...(accepted.run.threadId !== id ? { already_active: true } : {}),
+      });
     },
   );
   server.registerTool(
@@ -136,6 +155,7 @@ export function createResearchServer(deps: McpDeps, userId: string) {
         threadId: run_id,
         model: undefined,
         report: undefined,
+        expectedRevision: run.updatedAt,
         status,
         turns: [],
         limit: null,

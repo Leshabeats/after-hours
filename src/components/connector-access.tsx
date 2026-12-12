@@ -1,19 +1,15 @@
 import { useState } from "react";
+import { useAccount } from "@/lib/use-account";
 import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/local-time";
-import {
-  createConnectorGrant,
-  listConnectorGrants,
-  revokeConnectorGrant,
-  type GrantLoad,
-} from "@/lib/research/api";
+import { createConnectorGrant, revokeConnectorGrant, type GrantLoad } from "@/lib/research/api";
 import type { ConnectorGrant } from "@/lib/research/types";
 
 export function ConnectorAccess({ signedIn, initial }: { signedIn: boolean; initial: GrantLoad }) {
-  const [grants, setGrants] = useState<ConnectorGrant[]>(
-    initial.ok === "account" ? initial.grants : [],
-  );
-  const [loadError, setLoadError] = useState(initial.ok === "error");
+  const { refresh, sessionTag } = useAccount();
+  const grants = initial.ok === "account" ? initial.grants : [];
+  const checkedAt = initial.ok === "account" ? initial.checkedAt : 0;
+  const loadError = initial.ok === "error";
   const [token, setToken] = useState<{
     value: string;
     grantIds: string[];
@@ -23,7 +19,12 @@ export function ConnectorAccess({ signedIn, initial }: { signedIn: boolean; init
   const [pending, setPending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  if (!signedIn || initial.ok === "anonymous") return null;
+  if (!signedIn || initial.ok === "anonymous" || !sessionTag) return null;
+  const tag = sessionTag;
+  const updated = () => refresh({ broadcast: true, scope: "details" });
+  const revoked = token?.grantIds.some((id) =>
+    grants.some((g) => g.id === id && g.revokedAt != null),
+  );
 
   async function issue(kind: "connector" | "claude") {
     setPending(true);
@@ -31,7 +32,14 @@ export function ConnectorAccess({ signedIn, initial }: { signedIn: boolean; init
     setCopied(false);
     try {
       if (kind === "claude") {
-        const response = await fetch("/api/claude-access", { method: "POST" });
+        const response = await fetch("/api/claude-access", {
+          method: "POST",
+          headers: { "x-after-hours-session": tag },
+        });
+        if (response.status === 409 || response.status === 401) {
+          await refresh();
+          return;
+        }
         if (response.ok) {
           const result: { config: object; grants: ConnectorGrant[] } = await response.json();
           setToken({
@@ -39,32 +47,23 @@ export function ConnectorAccess({ signedIn, initial }: { signedIn: boolean; init
             grantIds: result.grants.map((grant) => grant.id),
             kind,
           });
-          setGrants((current) => [...result.grants, ...current]);
-          setLoadError(false);
+          await updated();
         } else {
-          setActionError(
-            response.status === 401
-              ? "Сессия кончилась. Войди ещё раз."
-              : "Не удалось выдать доступ для Claude Code.",
-          );
+          setActionError("Не удалось выдать доступ для Claude Code.");
         }
         return;
       }
-      const result = await createConnectorGrant();
+      const result = await createConnectorGrant({ data: { sessionTag: tag } });
       if (result.ok === "account") {
         setToken({ value: result.token, grantIds: [result.grant.id], kind });
-        setGrants((current) => [
-          result.grant,
-          ...current.filter((item) => item.id !== result.grant.id),
-        ]);
-        setLoadError(false);
+        await updated();
         return;
       }
-      setActionError(
-        result.ok === "anonymous"
-          ? "Сессия кончилась. Войди ещё раз."
-          : "Не удалось выдать доступ.",
-      );
+      if (result.ok === "anonymous") {
+        await refresh();
+        return;
+      }
+      setActionError("Не удалось выдать доступ.");
     } catch {
       setActionError("Не удалось выдать доступ.");
     } finally {
@@ -76,23 +75,20 @@ export function ConnectorAccess({ signedIn, initial }: { signedIn: boolean; init
     setPending(true);
     setActionError(null);
     try {
-      const result = await revokeConnectorGrant({ data: { id } });
+      const result = await revokeConnectorGrant({ data: { id, sessionTag: tag } });
       if (result.ok === "account") {
-        setGrants(result.grants);
         setToken((current) => (current?.grantIds.includes(id) ? null : current));
+        await updated();
         return;
       }
-      if (result.ok === false) {
-        const fresh = await listConnectorGrants();
-        if (fresh.ok === "account") setGrants(fresh.grants);
-        setActionError("Этот доступ уже не твой.");
+      if (result.ok === "anonymous") {
+        await refresh();
         return;
       }
-      setActionError(
-        result.ok === "anonymous"
-          ? "Сессия кончилась. Войди ещё раз."
-          : "Не удалось отозвать доступ.",
-      );
+      if (result.ok === false) await refresh({ scope: "details" });
+      setActionError("Не удалось отозвать доступ.");
+    } catch {
+      setActionError("Не удалось отозвать доступ.");
     } finally {
       setPending(false);
     }
@@ -136,7 +132,7 @@ export function ConnectorAccess({ signedIn, initial }: { signedIn: boolean; init
       <p className="mt-2 text-sm text-muted">
         При запуске через адаптер Claude Code общий расход токенов виден в опубликованном отчёте.
       </p>
-      {token ? (
+      {token && !revoked ? (
         <div className="mt-4 rounded-lg bg-surface px-4 py-3 shadow-border">
           <p className="font-mono text-xs uppercase tracking-caps text-muted">
             {token.kind === "claude" ? "Конфигурация Claude Code" : "Токен"}
@@ -186,7 +182,7 @@ export function ConnectorAccess({ signedIn, initial }: { signedIn: boolean; init
                 <p className="mt-1 text-sm text-muted">
                   {grant.revokedAt
                     ? "Отозван"
-                    : grant.expiresAt && grant.expiresAt <= Date.now()
+                    : grant.expiresAt && grant.expiresAt <= checkedAt
                       ? "Истёк"
                       : "Действует"}{" "}
                   · <LocalTime at={grant.createdAt} />

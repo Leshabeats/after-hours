@@ -1,3 +1,4 @@
+import { SlidersHorizontal } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { FilterChip } from "@/components/filter-chip";
 import {
@@ -20,12 +21,14 @@ type CatalogTo = "/list" | "/fate";
 
 export function CatalogFilters({
   to,
+  searchField,
   cat,
   lang,
   tag,
   view,
 }: {
   to: CatalogTo;
+  searchField?: ReactNode;
   cat: CategoryId;
   lang?: LanguageId;
   tag?: DiscoveryTag;
@@ -36,73 +39,83 @@ export function CatalogFilters({
   const mode = DISCOVERY_MODES.find((item) => item.id === view && view !== "all");
   const selectedOptions = [lang, mode?.label].filter(Boolean).join(" · ");
   return (
-    <div className="mt-6 space-y-3">
-      <FilterRow label="Направление">
-        {WORLDS.map((item) => (
-          <FilterChip key={item.id} active={cat === item.id} asChild>
-            <Link to={to} search={changeCatalogSearch(search, { cat: item.id })}>
+    <div className="catalog-controls">
+      <div className="night-toolbar">
+        <nav aria-label="Направление" className="night-tabs">
+          {WORLDS.map((item) => (
+            <Link
+              key={item.id}
+              to={to}
+              className="night-tab"
+              data-selected={cat === item.id}
+              activeOptions={{ exact: true }}
+              search={changeCatalogSearch(search, { cat: item.id })}
+            >
               {item.label}
             </Link>
-          </FilterChip>
-        ))}
-      </FilterRow>
-      {tags.length ? (
-        <FilterRow label="Тема">
-          <FilterChip active={!tag} asChild>
-            <Link to={to} search={changeCatalogSearch(search, { tag: undefined })}>
-              Все темы
-            </Link>
-          </FilterChip>
-          {tags.map((item) => (
-            <FilterChip key={item.id} active={tag === item.id} asChild>
-              <Link to={to} search={changeCatalogSearch(search, { tag: item.id })}>
-                {item.label}
-              </Link>
-            </FilterChip>
           ))}
-        </FilterRow>
-      ) : null}
-      <details>
-        <summary className="w-fit cursor-pointer rounded-sm py-2 text-sm text-fg">
-          Фильтры{selectedOptions ? ` · ${selectedOptions}` : ""}
-        </summary>
-        <div className="space-y-3 pt-2">
-          <FilterRow label="Язык">
-            <FilterChip active={!lang} asChild>
-              <Link to={to} search={changeCatalogSearch(search, { lang: undefined })}>
-                Все
+        </nav>
+        {searchField}
+      </div>
+      <div className="topic-filters">
+        {tags.length ? (
+          <FilterRow label="Тема">
+            <FilterChip active={!tag} asChild>
+              <Link to={to} search={changeCatalogSearch(search, { tag: undefined })}>
+                Все темы
               </Link>
             </FilterChip>
-            {LANGUAGES.map((item) => (
-              <FilterChip key={item.id} active={lang === item.id} asChild>
-                <Link to={to} search={changeCatalogSearch(search, { lang: item.id })}>
+            {tags.map((item) => (
+              <FilterChip key={item.id} active={tag === item.id} asChild>
+                <Link to={to} search={changeCatalogSearch(search, { tag: item.id })}>
                   {item.label}
                 </Link>
               </FilterChip>
             ))}
           </FilterRow>
-          {tags.length ? (
-            <FilterRow label="Ежедневные находки">
-              {DISCOVERY_MODES.map((item) => (
-                <FilterChip key={item.id} active={(view ?? "all") === item.id} asChild>
-                  <Link to={to} search={changeCatalogSearch(search, { view: item.id })}>
+        ) : null}
+        <details>
+          <summary className="night-link cursor-pointer py-2">
+            <SlidersHorizontal size={17} /> Фильтры{selectedOptions ? ` · ${selectedOptions}` : ""}
+          </summary>
+          <div className="filter-options">
+            <FilterRow label="Язык">
+              <FilterChip active={!lang} asChild>
+                <Link to={to} search={changeCatalogSearch(search, { lang: undefined })}>
+                  Все
+                </Link>
+              </FilterChip>
+              {LANGUAGES.map((item) => (
+                <FilterChip key={item.id} active={lang === item.id} asChild>
+                  <Link to={to} search={changeCatalogSearch(search, { lang: item.id })}>
                     {item.label}
                   </Link>
                 </FilterChip>
               ))}
             </FilterRow>
-          ) : null}
-        </div>
-      </details>
+            {tags.length ? (
+              <FilterRow label="Ежедневные находки">
+                {DISCOVERY_MODES.map((item) => (
+                  <FilterChip key={item.id} active={(view ?? "all") === item.id} asChild>
+                    <Link to={to} search={changeCatalogSearch(search, { view: item.id })}>
+                      {item.label}
+                    </Link>
+                  </FilterChip>
+                ))}
+              </FilterRow>
+            ) : null}
+          </div>
+        </details>
+      </div>
     </div>
   );
 }
 
 function FilterRow({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div>
-      <p className="font-mono text-xs uppercase tracking-caps text-muted">{label}</p>
-      <div className="mt-2 flex gap-2 overflow-x-auto p-1 [scrollbar-width:thin]">{children}</div>
+    <div className="filter-row" role="group" aria-label={label}>
+      {label !== "Тема" && <p className="text-sm mb-2 text-muted">{label}</p>}
+      <div className="flex flex-wrap gap-1">{children}</div>
     </div>
   );
 }

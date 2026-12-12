@@ -538,7 +538,7 @@ postgresTest(
       "discovery_sync_state",
     ]);
     await Promise.all([migrate(pool), migrate(pool)]);
-    assert.equal((await pool.query("SELECT count(*) AS n FROM schema_migrations")).rows[0].n, 7);
+    assert.equal((await pool.query("SELECT count(*) AS n FROM schema_migrations")).rows[0].n, 8);
     assert.equal(await createPostgresDiscovery(pool).snapshot(), null);
   },
 );
@@ -546,32 +546,12 @@ postgresTest(
 postgresTest(
   "postgres: upgrade from 001 preserves existing user, journal, usage and grant data",
   async (pool) => {
-    // Reconstruct exactly the 001 state inside this test's isolated schema.
-    await pool.query(`DROP TABLE discovery_sync_state, discovery_daily_metrics;
-    DROP TABLE discovery_runs, discovery_repositories;
-    DROP TABLE mcp_authorization_codes;
-    DROP TABLE claude_research_usage;
-    DROP TABLE beta_mission_choices;
-    DROP TRIGGER research_runs_first_publication ON research_runs;
-    DROP FUNCTION remember_first_research_publication();
-    ALTER TABLE research_runs DROP COLUMN first_published_at;
-    ALTER TABLE connector_grants DROP COLUMN expires_at, DROP COLUMN resource;
-    DELETE FROM schema_migrations
-    WHERE version IN ('002_discovery.sql','003_mcp.sql','004_mcp_grant_resource.sql','005_claude_research_usage.sql',
-                     '006_discovery_worlds.sql','007_beta_report.sql')`);
+    assert.equal((await pool.query("SELECT count(*) AS n FROM schema_migrations")).rows[0].n, 1);
     await pool.query("INSERT INTO users (id,login,created_at) VALUES ('existing','Existing',1)");
-    await createPostgresJournal(pool).take("existing", {
-      id: "owner/repo#1",
-      owner: "owner",
-      repo: "repo",
-      number: 1,
-      title: "Existing journal",
-      kind: "blinding",
-      url: "https://github.com/owner/repo/issues/1",
-      isPr: false,
-      status: "taken",
-      takenAt: 1,
-    });
+    await pool.query(`INSERT INTO journal
+      (user_id,mission_id,owner,repo,number,title,kind,url,is_pr,status,taken_at)
+      VALUES ('existing','owner/repo#1','owner','repo',1,'Existing journal','blinding',
+        'https://github.com/owner/repo/issues/1',false,'taken',1)`);
     await pool.query(`INSERT INTO usage_events (user_id,at,harness,model,input_tokens,output_tokens)
     VALUES ('existing',1,'fixture','fixture',3,4)`);
     await pool.query(`INSERT INTO connector_grants (id,user_id,token_hash,created_at)
@@ -584,15 +564,26 @@ postgresTest(
     const after = await Promise.all(
       names.map(async (name) => (await pool.query(`SELECT * FROM ${name}`)).rows),
     );
+    after[1] = after[1].map(({ revision, research_run_id, ...row }) => {
+      assert.equal(revision, null);
+      assert.equal(research_run_id, null);
+      return row;
+    });
     after[3] = after[3].map(({ expires_at, resource, ...row }) => {
       assert.equal(expires_at, null);
       assert.equal(resource, null);
       return row;
     });
     assert.deepEqual(after, before);
-    assert.equal((await pool.query("SELECT count(*) AS n FROM schema_migrations")).rows[0].n, 7);
+    assert.equal((await pool.query("SELECT count(*) AS n FROM schema_migrations")).rows[0].n, 8);
+    const journal = createPostgresJournal(pool);
+    const [entry] = await journal.list("existing");
+    assert.equal(entry.revision, "0");
+    assert.ok(await journal.setStatus("existing", entry.id, "shipping", "0"));
+    assert.equal(await journal.drop("existing", entry.id, "0"), null);
     assert.ok(await createPostgresDiscovery(pool).acquire(NOW, 100));
   },
+  "001_initial.sql",
 );
 
 postgresTest(

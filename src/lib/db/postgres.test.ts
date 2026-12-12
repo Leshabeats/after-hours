@@ -94,7 +94,7 @@ function night(id: string): LogEntry {
 
 postgresTest("postgres: concurrent migrations apply once and detect edits", async (pool) => {
   await Promise.all([migrate(pool), migrate(pool), migrate(pool)]);
-  assert.equal((await pool.query("SELECT count(*) AS n FROM schema_migrations")).rows[0].n, 7);
+  assert.equal((await pool.query("SELECT count(*) AS n FROM schema_migrations")).rows[0].n, 8);
   await pool.query("UPDATE schema_migrations SET checksum = 'changed'");
   await assert.rejects(migrate(pool), /Applied migration changed/);
   assert.equal((await pool.query("SELECT count(*) AS n FROM users")).rows[0].n, 0);
@@ -368,4 +368,51 @@ postgresTest(
     assert.equal((await pool.query("SELECT count(*) AS n FROM github_subjects")).rows[0].n, 1);
     assert.equal((await pool.query("SELECT count(*) AS n FROM github_facts")).rows[0].n, 1);
   },
+);
+
+postgresTest(
+  "postgres: release upgrade 007 → 008 preserves history and tolerates older writers",
+  async (pool) => {
+    const version = async () =>
+      (await pool.query("SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1"))
+        .rows[0].version;
+    assert.equal(await version(), "007_beta_report.sql");
+    const oldInsert = `INSERT INTO journal
+    (user_id,mission_id,owner,repo,number,title,kind,url,is_pr,status,taken_at)
+    VALUES ('owner',$1,'vitejs','vite',1,'Existing issue','blinding','https://github.com/vitejs/vite/issues/1',false,'taken',$2)`;
+    await pool.query(oldInsert, ["vitejs/vite#1", 100]);
+    await pool.query(oldInsert, ["ViteJS/Vite#1", 101]);
+    const research = createPostgresResearch(pool);
+    await research.upsertAuthor({ id: "owner", login: "owner", name: "Author", avatarUrl: "" });
+    const { token, grant } = await research.createGrant("owner", 10);
+    await pool.query(
+      `INSERT INTO research_runs
+    (id,user_id,mission_id,owner,repo,number,is_pr,thread_id,status,report_json,report_schema,published_at,delivery_hash,created_at,updated_at)
+    VALUES ('run_before_008','owner','vitejs/vite#1','vitejs','vite',1,false,'historical','completed',$1,1,103,'delivery',100,103)`,
+      [JSON.stringify(report)],
+    );
+    await Promise.all([migrate(pool), migrate(pool)]);
+    assert.equal(await version(), "008_task_progress.sql");
+    assert.equal((await pool.query("SELECT count(*) FROM journal")).rows[0].count, 2);
+    const journal = createPostgresJournal(pool);
+    const before = await journal.list("owner");
+    assert.equal(before.length, 1);
+    assert.equal(before[0].id, "ViteJS/Vite#1");
+    assert.equal(before[0].revision, "0");
+    const [visible] = (await research.authorBoard("owner", null)).reports;
+    assert.equal(visible.id, "run_before_008");
+    assert.equal(visible.publishedAt, 103);
+    assert.equal(
+      (await pool.query("SELECT first_published_at FROM research_runs")).rows[0].first_published_at,
+      103,
+    );
+    assert.equal((await research.authenticate(token))?.grantId, grant.id);
+    // The rollback build can still update rows without knowing the new columns.
+    await pool.query("UPDATE journal SET status='shipping' WHERE user_id='owner'");
+    const [edited] = await journal.list("owner");
+    assert.notEqual(edited.revision, before[0].revision);
+    assert.equal(await journal.drop("owner", edited.id, before[0].revision), null);
+    assert.equal((await journal.list("owner"))[0].status, "shipping");
+  },
+  "007_beta_report.sql",
 );

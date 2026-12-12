@@ -681,7 +681,7 @@ async function assertWatch(
       ? []
       : url.includes("/pulls/9")
         ? {
-            node_id: "P9",
+            node_id: "private-github-node-fixture-P9",
             number: 9,
             title: "Общий",
             html_url: "https://github.com/vitejs/vite/pull/9",
@@ -740,7 +740,7 @@ async function assertWatch(
   const leaked = JSON.stringify(board);
   assert.equal(leaked.includes("thread_"), false);
   assert.equal(leaked.includes("gh-a"), false);
-  assert.equal(leaked.includes("P9"), false);
+  assert.equal(leaked.includes("private-github-node-fixture-P9"), false);
   assert.equal(leaked.includes("individualRemainingPercent"), false);
 
   await repo.refreshGithub(ids, AT + 1_000, fetchImpl);

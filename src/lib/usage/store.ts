@@ -1,8 +1,10 @@
 import type { Pool } from "pg";
 import { transaction, type Database } from "../db/postgres.ts";
-import type { UsageEvent } from "./types.ts";
+import { summarizeUsage, USAGE_WEEK_MS } from "./stats.ts";
+import type { UsageEvent, UsageSummary } from "./types.ts";
 
 export type UsageRepo = {
+  summary: (userId: string, now?: number) => Promise<UsageSummary>;
   list: (userId: string) => Promise<UsageEvent[]>;
   record: (userId: string, event: UsageEvent) => Promise<UsageEvent[]>;
 };
@@ -22,6 +24,9 @@ export function createMemoryUsage(): UsageRepo {
   }
 
   return {
+    async summary(userId, now) {
+      return summarizeUsage(list(userId), now);
+    },
     async list(userId) {
       return list(userId);
     },
@@ -58,6 +63,19 @@ export function createPostgresUsage(pool: Pool): UsageRepo {
   }
   return {
     list: (userId) => list(pool, userId),
+    async summary(userId, now = Date.now()) {
+      // Only the three journal counters cross the database connection.
+      const result = await pool.query<UsageSummary>(
+        `
+        SELECT coalesce(sum(input_tokens::bigint+output_tokens) FILTER (WHERE at BETWEEN $2 AND $3),0)::bigint AS "weekTokens",
+          coalesce(sum(input_tokens::bigint+output_tokens),0)::bigint AS "allTimeTokens",
+          (SELECT harness FROM usage_events WHERE user_id=$1 AND at<=$3 ORDER BY at DESC,id DESC LIMIT 1) AS "lastHarness"
+        FROM usage_events WHERE user_id=$1
+      `,
+        [userId, now - USAGE_WEEK_MS, now],
+      );
+      return result.rows[0];
+    },
     record: (userId, event) =>
       transaction(pool, `usage:${userId}`, async (db) => {
         await db.query(

@@ -54,7 +54,7 @@ export function UrlIntake({
           )}
         />
         <Button type="submit" variant="ghost" size="lg" className="shrink-0">
-          Взять
+          Открыть
         </Button>
       </div>
       {error ? (

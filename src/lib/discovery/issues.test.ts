@@ -38,9 +38,15 @@ it("rejects filler, proposals and empty issue templates", () => {
 
 it("excludes large plans and release checklists while allowing long reproduction logs", () => {
   const checklist = Array.from({ length: 8 }, (_, index) => `- [ ] Check subsystem ${index}\n`);
-  assert.equal(describeResearchIssue(issue.title, issue.body + "\n" + checklist.join(""), []), null);
+  assert.equal(
+    describeResearchIssue(issue.title, issue.body + "\n" + checklist.join(""), []),
+    null,
+  );
   const longPlan = "Update the renderer, runtime, bindings and migration guide.\n".repeat(90);
-  assert.equal(describeResearchIssue("Vulkan implementation plan", issue.body + longPlan, []), null);
+  assert.equal(
+    describeResearchIssue("Vulkan implementation plan", issue.body + longPlan, []),
+    null,
+  );
 
   const log = "```text\n" + "Test runner output\n".repeat(450) + "```";
   assert.equal(
@@ -113,4 +119,64 @@ it("accepts only a root NOT_FOUND for a requested null repository alias", () => 
   ]) {
     assert.throws(() => parseIssueIndex(payload, [repo, missing], checkedAt));
   }
+});
+
+it("drops bot tickets, locked issues, triage noise and unfilled forms before ranking", () => {
+  const nodes = [
+    { ...issue, locked: true },
+    { ...issue, author: { __typename: "Bot", login: "fixture[bot]" } },
+    { ...issue, labels: { nodes: [{ name: "blocked" }] } },
+    {
+      ...issue,
+      body: "## Steps to reproduce\n\n## Expected behavior\n\n## Actual behavior\n\n## Environment",
+    },
+    { ...issue, title: "[Epic] Replace every assertion in test/runner.ts" },
+    { ...issue, number: 6 },
+  ];
+  assert.deepEqual(
+    parseIssueIndex(
+      { data: { r0: { ...repository, issues: { nodes } } } },
+      [repo],
+      checkedAt,
+    )[0].issues?.map((i) => i.number),
+    [6],
+  );
+});
+
+it("prefers a specific mismatch over a generic file and keeps different issues when pages overlap", () => {
+  const body = "In src/foo.ts, the expected result is 42. The actual result is 41.";
+  assert.equal(describeResearchIssue("Check behavior of foo", body, [])?.evidence, "behavior");
+  const nodes = [issue, issue, { ...issue, number: 2 }, { ...issue, number: 2_147_483_648 }];
+  const [result] = parseIssueIndex(
+    { data: { r0: { ...repository, issues: { nodes } } } },
+    [repo],
+    checkedAt,
+  );
+  assert.deepEqual(
+    result.issues?.map((i) => i.number),
+    [1, 2],
+  );
+});
+
+it("keeps real file paths and code permalinks without mistaking a linked specification for source code", () => {
+  const task = "Missing label when the title is empty";
+  const note = "See the reference example in ";
+  assert.equal(
+    describeResearchIssue(task, note + "https://spec.example/links/index.html#title", []),
+    null,
+  );
+  assert.equal(
+    describeResearchIssue(task, note + "lib/labels/index.ts for details.", [])?.evidence,
+    "file",
+  );
+  assert.equal(
+    describeResearchIssue(task, note + "https://github.com/example/ui/blob/main/index.ts#L11", [
+      "needs triage",
+    ])?.evidence,
+    "file",
+  );
+  assert.equal(
+    describeResearchIssue(task, note + "lib/labels/index.ts for details.", ["needs repro"]),
+    null,
+  );
 });

@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Link, useRouter } from "@tanstack/react-router";
+import { useAccount } from "@/lib/use-account";
+import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/local-time";
@@ -35,14 +36,21 @@ function GithubLine({ card }: { card: GithubCard }) {
       {state ? <p>{state}</p> : null}
       {author ? <p>{author}</p> : null}
       {card.fixedByResearcher ? <p>Исправлено автором</p> : null}
-      {card.kind === "pull" && card.byResearcher && card.state === "merged" && !card.fixedByResearcher ? (
+      {card.kind === "pull" &&
+      card.byResearcher &&
+      card.state === "merged" &&
+      !card.fixedByResearcher ? (
         <p>PR автора влит</p>
       ) : null}
       {card.review === "unknown" ? <p>Ревью не разобрано до конца.</p> : null}
       {card.stale && card.checkedAt != null ? (
-        <p>Не удалось обновить. Последняя проверка <LocalTime at={card.checkedAt} />.</p>
+        <p>
+          Не удалось обновить. Последняя проверка <LocalTime at={card.checkedAt} />.
+        </p>
       ) : card.checkedAt != null ? (
-        <p>Проверено <LocalTime at={card.checkedAt} /></p>
+        <p>
+          Проверено <LocalTime at={card.checkedAt} />
+        </p>
       ) : null}
     </div>
   );
@@ -85,29 +93,38 @@ function ReportCard({
   showMission: boolean;
   action: "hide" | "show" | null;
 }) {
-  const router = useRouter();
+  const { refresh, sessionTag } = useAccount();
   const [pending, setPending] = useState(false);
   const author = report.author.login || "Автор не указан";
   const isExample =
     !showMission && report.publishedAt !== null && report.id === RESEARCH_EXAMPLE.reportId;
 
   async function change(published: boolean) {
+    if (report.revision == null || pending || !sessionTag) return;
     setPending(true);
     try {
-      const result = await setReportPublished({ data: { id: report.id, published } });
-      if (result.ok === "account") {
-        await router.invalidate();
+      const result = await setReportPublished({
+        data: { id: report.id, published, expectedRevision: report.revision, sessionTag },
+      });
+      if (result.ok === "anonymous") {
+        await refresh();
+        return;
+      }
+      if (result.ok === "account" || result.ok === "conflict") {
+        if (result.ok === "conflict")
+          toast("Публикация изменилась в другом окне. Проверь текущее состояние.");
+        await refresh({ broadcast: true, scope: "reports" });
         return;
       }
       toast(
-        result.ok === "anonymous"
-          ? "Сессия кончилась. Войди ещё раз."
-          : result.ok === "blocked"
-            ? "Этот запуск нельзя опубликовать."
-            : result.ok === "missing"
-              ? "Этот отчёт уже не твой."
-              : "Не удалось обновить публикацию.",
+        result.ok === "blocked"
+          ? "Этот запуск нельзя опубликовать."
+          : result.ok === "missing"
+            ? "Этот отчёт уже не твой."
+            : "Не удалось обновить публикацию.",
       );
+    } catch {
+      toast("Не удалось обновить публикацию. Проверь соединение и повтори попытку.");
     } finally {
       setPending(false);
     }
@@ -120,11 +137,7 @@ function ReportCard({
     >
       <div className="flex flex-wrap items-center gap-3">
         {report.author.avatarUrl ? (
-          <img
-            src={report.author.avatarUrl}
-            alt=""
-            className="size-8 rounded-full object-cover"
-          />
+          <img src={report.author.avatarUrl} alt="" className="size-8 rounded-full object-cover" />
         ) : null}
         <div className="min-w-0">
           {report.author.login ? (
@@ -189,7 +202,12 @@ function ReportCard({
                     <li key={`${link.kind}-${link.url}`} className="break-all">
                       <span className="text-muted">{link.kind}: </span>
                       {href ? (
-                        <a href={href} target="_blank" rel="noreferrer" className="hover:text-paper">
+                        <a
+                          href={href}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="hover:text-paper"
+                        >
                           {link.url}
                         </a>
                       ) : (
@@ -281,9 +299,7 @@ export function ResearchReportSection({
       )}
       {hidden.length > 0 ? (
         <div className="mt-6 max-w-xl">
-          <p className="font-mono text-xs uppercase tracking-caps text-muted">
-            Снято с публикации
-          </p>
+          <p className="font-mono text-xs uppercase tracking-caps text-muted">Снято с публикации</p>
           <div className="mt-3 space-y-3">
             {hidden.map((report) => (
               <ReportCard key={report.id} report={report} showMission={showMission} action="show" />

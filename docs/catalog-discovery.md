@@ -181,6 +181,16 @@ and MCP pick from the same references and also check on GitHub that a recommende
 issue is still open and the source remains public and licensed. Repo history and
 issue snapshots remain separate from direct mission or report viewing.
 
+## Home page
+
+The home feed reads the last complete PostgreSQL publication for each world. No GitHub request or collector run is made by the feed. Only explicitly public, still eligible repositories and issues checked less than 48 hours ago qualify. The collector skips bots, locked discussions, trackers, duplicates, blocked tasks and issues without a concrete starting point. Transient upstream errors do not close a task.
+
+Links to external documentation alone do not count as repository file paths. Plain paths and GitHub source permalinks count.
+
+The feed ranks issues without published research higher, gives extra weight to a human brief or reproduction steps, alternates worlds and shows one issue per project before repeats. It deduplicates by both stable repository ID with issue number and case-insensitive path with issue number. At most 60 entries reach the browser. A human brief only enriches a matching live reference. For an entirely new database the dated manual selection is available for its first 48 hours of freshness. An empty publication, expired data or database outage never falls back to it.
+
+The active home view refreshes roughly every five minutes and the issue view every two minutes. Manual home refresh reads the latest publication. Manual issue refresh bypasses the one-minute issue cache. Confirmed closures, assignments or locks suppress recommendations from the current publication. A newer positive check or the next publication can restore the task. The `task_availability` table contains issue references, availability and observation time, without user identities or issue content.
+
 ## Rollback
 
 If the rollout must be rolled back after 006, stop the new collector before

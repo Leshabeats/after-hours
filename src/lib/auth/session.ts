@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { deleteCookie, getCookie, setCookie } from "@tanstack/react-start/server";
 import { readAuthSecret, signPayload, verifyPayload } from "./secret";
 import type { SessionUser } from "@/lib/journal/types";
@@ -81,6 +82,21 @@ function sessionFromToken(token: string | undefined): SessionUser | null {
     name: payload.name ?? "",
     avatarUrl: payload.avatarUrl ?? "",
   };
+}
+
+/** Opaque optimistic guard for a tab shown before an OAuth change in another tab.
+ * It is not a credential. Only the current signed cookie identifies the account. */
+export function readJournalSession(request?: Request) {
+  const cookie = request ? cookieFromRequest(request, SESSION_COOKIE) : getCookie(SESSION_COOKIE);
+  const user = sessionFromToken(cookie);
+  return user && cookie
+    ? {
+        user,
+        sessionTag: createHash("sha256")
+          .update("journal:" + cookie)
+          .digest("base64url"),
+      }
+    : null;
 }
 
 export function readSession(): SessionUser | null {
