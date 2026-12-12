@@ -79,7 +79,7 @@ function RepoPage() {
         {(!live || filterSkipped) && (
           <p className="mt-4 text-sm text-muted">
             {!live && "GitHub не ответил. Сохранённые примеры могут быть устаревшими."}
-            {filterSkipped && " Не удалось проверить, какие задачи уже исправлены в принятых PR."}
+            {filterSkipped && " Для части задач исправления в принятых PR не проверены."}
           </p>
         )}
       </div>

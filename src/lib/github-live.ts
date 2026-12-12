@@ -16,13 +16,7 @@ import {
 } from "./catalog.ts";
 import { hasLibraryManifest, isLibraryCatalogNoise } from "./library-filter.ts";
 import { repoSearchQualifier } from "./github-slug.ts";
-import {
-  FRESH_LIMIT,
-  issueClosedByMergedPull,
-  mergedIssueNumbers,
-  type ClosingIssue,
-  type TimelineEvent,
-} from "./issue-slice.ts";
+import { FRESH_LIMIT, mergedIssueNumbers, type ClosingIssue } from "./issue-slice.ts";
 import {
   classifyKind,
   decodeEntities,
@@ -409,19 +403,17 @@ export async function loadProjects(query: CatalogQuery): Promise<ProjectShelf> {
 
 type ClosingLookup = { failed: boolean; merged: Set<number> };
 
-async function closingPrsByIssue(owner: string, repo: string, numbers: number[]) {
-  if (numbers.length === 0) return { failed: false, merged: new Set<number>() };
-  if (process.env.GITHUB_TOKEN) return closingPrsGraphql(owner, repo, numbers);
-  return closingPrsTimeline(owner, repo, numbers);
-}
-
-async function closingPrsGraphql(
+async function closingPrsByIssue(
   owner: string,
   repo: string,
   numbers: number[],
 ): Promise<ClosingLookup> {
-  const signal = AbortSignal.timeout(CLOSING_TIMEOUT_MS);
   const merged = new Set<number>();
+  if (!numbers.length) return { failed: false, merged };
+  // A public REST timeline also lists PRs that merely mention the issue.
+  // Only a closing relationship is evidence that a merged PR fixes it.
+  if (!process.env.GITHUB_TOKEN) return { failed: true, merged };
+  const signal = AbortSignal.timeout(CLOSING_TIMEOUT_MS);
   let failed = false;
   let pending = numbers.map((number) => ({ number, cursor: null as string | null }));
   try {
@@ -496,50 +488,6 @@ async function closingPrsGraphql(
     return { failed: true, merged };
   }
   return { failed: failed || pending.length > 0, merged };
-}
-
-async function timelineState(owner: string, repo: string, number: number, signal: AbortSignal) {
-  for (let page = 1; page <= 5; page += 1) {
-    const res = await readGithub(
-      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${number}/timeline?per_page=100&page=${page}`,
-      signal,
-      true,
-    );
-    if (!res.ok) return "failed" as const;
-    const events = (await res.json()) as TimelineEvent[];
-    if (!Array.isArray(events)) return "failed" as const;
-    if (issueClosedByMergedPull(events)) return "merged" as const;
-    if (events.length < 100) return "open" as const;
-  }
-  return "failed" as const;
-}
-
-async function closingPrsTimeline(
-  owner: string,
-  repo: string,
-  numbers: number[],
-): Promise<ClosingLookup> {
-  const merged = new Set<number>();
-  const signal = AbortSignal.timeout(CLOSING_TIMEOUT_MS);
-  let failed = false;
-  let index = 0;
-  async function worker() {
-    while (!failed && !signal.aborted) {
-      const current = index;
-      index += 1;
-      if (current >= numbers.length) return;
-      const state = await timelineState(owner, repo, numbers[current], signal).catch(
-        () => "failed",
-      );
-      if (state === "failed") {
-        failed = true;
-        return;
-      }
-      if (state === "merged") merged.add(numbers[current]);
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(4, numbers.length) }, () => worker()));
-  return { failed: failed || signal.aborted, merged };
 }
 
 export type RepoMissions = {
@@ -649,7 +597,7 @@ export async function loadRepoMissions(
       repo,
       issues.map((m) => m.number),
     );
-    // A partial timeline outage must not resurrect known merged fixes.
+    // A partial GraphQL outage must not resurrect known merged fixes.
     const visible = issues.filter(
       (m) => !prNumbers.has(m.number) && !closing.merged.has(m.number) && !pendingClosure(m),
     );

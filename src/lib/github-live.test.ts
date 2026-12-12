@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import { freshSliceCaption } from "./issue-slice.ts";
 import { loadMission, loadProjects, loadRepoMissions } from "./github-live.ts";
 
 const realFetch = globalThis.fetch;
 const savedToken = process.env.GITHUB_TOKEN;
-delete process.env.GITHUB_TOKEN;
+beforeEach(() => {
+  delete process.env.GITHUB_TOKEN;
+});
 
 afterEach(() => {
   globalThis.fetch = realFetch;
@@ -49,7 +51,6 @@ function stubGithub(owner: string, repo: string) {
   globalThis.fetch = async (input) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     calls.push(url);
-    if (url.includes("/timeline")) return json({ message: "rate limit" }, 403);
     if (url.includes("/search/issues")) {
       const query = new URL(url).searchParams.get("q") ?? "";
       if (query.includes("is:pr")) {
@@ -210,45 +211,80 @@ describe("review fixes", () => {
     assert.equal(page.filterSkipped, false);
   });
 
-  it("drops an issue whose public timeline shows a merged pull request", async () => {
+  it("keeps open issues when a merged PR merely mentions them and makes no per-issue requests", async () => {
+    const calls: string[] = [];
     globalThis.fetch = async (input) => {
-      const url = requestUrl(input);
-      if (url.includes("/timeline")) {
-        const merged = url.includes("/issues/43911/");
-        return json(
-          merged
-            ? [
-                {
-                  event: "cross-referenced",
-                  source: {
-                    issue: { pull_request: { merged_at: "2024-03-03T00:00:00Z" } },
-                  },
-                },
-              ]
-            : [],
-        );
-      }
-      if (url.includes("/search/issues")) {
-        const query = new URL(url).searchParams.get("q") ?? "";
-        if (query.includes("is:pr")) return json({ items: [], total_count: 0 });
+      const url = new URL(requestUrl(input));
+      calls.push(url.pathname);
+      if (url.pathname.endsWith("/timeline"))
+        return json([
+          {
+            event: "cross-referenced",
+            source: { issue: { pull_request: { merged_at: "2024-03-03T00:00:00Z" } } },
+          },
+        ]);
+      if (url.pathname === "/search/issues")
         return json({
-          items: [
-            issueItem("timeline", "repo", 43911, "already fixed"),
-            issueItem("timeline", "repo", 100, "still open"),
-          ],
-          total_count: 2,
+          items: url.searchParams.get("q")?.includes("is:pr")
+            ? []
+            : [issueItem("mention", "repo", 43911, "Still unresolved")],
+        });
+      return json({ private: false, visibility: "public" });
+    };
+    const page = await loadRepoMissions("mention", "repo");
+    assert.deepEqual(
+      page.issues.map((m) => m.number),
+      [43911],
+    );
+    assert.equal(page.filterSkipped, true);
+    assert.deepEqual(calls.sort(), ["/repos/mention/repo", "/search/issues", "/search/issues"]);
+  });
+
+  it("checks only closing PRs in one public GraphQL lookup and filters only merged fixes", async () => {
+    process.env.GITHUB_TOKEN = "fixture";
+    const queries: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(requestUrl(input));
+      if (url.pathname === "/graphql") {
+        queries.push(JSON.parse(String(init?.body)).query);
+        const issue = (number: number, merged: boolean) => ({
+          number,
+          closedByPullRequestsReferences: {
+            nodes: [{ merged }],
+            pageInfo: { hasNextPage: false },
+          },
+        });
+        return json({
+          data: {
+            repository: {
+              nameWithOwner: "Closing/Repo",
+              isPrivate: false,
+              visibility: "PUBLIC",
+              i0: issue(3, true),
+              i1: issue(4, false),
+            },
+          },
         });
       }
-      if (url.includes("/repos/timeline/repo")) {
-        return json({ description: "Timeline", stargazers_count: 1 });
-      }
-      return json({ message: "no" }, 404);
+      if (url.pathname === "/search/issues")
+        return json({
+          items: url.searchParams.get("q")?.includes("is:pr")
+            ? [prItem("closing", "repo", 5)]
+            : [3, 4].map((n) => issueItem("closing", "repo", n, "Issue " + n)),
+        });
+      return json({ private: false, visibility: "public" });
     };
-    const page = await loadRepoMissions("timeline", "repo");
+    const page = await loadRepoMissions("closing", "repo");
+    assert.equal(queries.length, 1);
+    assert.equal(queries[0].match(/closedByPullRequestsReferences/g)?.length, 2);
     assert.equal(page.filterSkipped, false);
     assert.deepEqual(
-      page.issues.map((item) => item.number),
-      [100],
+      page.issues.map((m) => m.number),
+      [4],
+    );
+    assert.deepEqual(
+      page.pullRequests.map((m) => m.number),
+      [5],
     );
   });
 
@@ -363,7 +399,7 @@ it("does not cache failed reads, leak transfers, or use a stale body to reopen a
   assert.equal(calls, 3);
 });
 
-it("keeps known fixes out of partial results, deduplicates and omits full bodies from repo responses", async () => {
+it("keeps only open work from the requested repo, deduplicates and omits full bodies", async () => {
   const issue = (n: number) => issueItem("trim", "repo", n, "test issue");
   globalThis.fetch = async (input) => {
     const url = new URL(requestUrl(input));
@@ -379,21 +415,16 @@ it("keeps known fixes out of partial results, deduplicates and omits full bodies
               { ...issue(3), state: "closed" },
             ],
       });
-    if (url.pathname.endsWith("1/timeline"))
-      return json([
-        {
-          event: "cross-referenced",
-          source: { issue: { pull_request: { merged_at: "2026-01-01" } } },
-        },
-      ]);
-    if (url.pathname.endsWith("/timeline")) return json({}, 429);
     return json({ private: false });
   };
   const page = await loadRepoMissions("trim", "repo");
   assert.equal(page.filterSkipped, true);
   assert.deepEqual(
     page.issues.map((i) => [i.number, i.body]),
-    [[2, ""]],
+    [
+      [1, ""],
+      [2, ""],
+    ],
   );
 });
 
@@ -423,8 +454,10 @@ it("honors the anonymous core reserve without blocking a direct issue or sharing
   assert.ok(result.live && result.filterSkipped);
   assert.equal(result.issues.length, 1);
   assert.ok((await loadMission("reserve", "repo", 37)).live);
-  assert.equal(requests.filter((x) => x.includes("/timeline")).length, 0);
-  assert.equal(requests.filter((x) => x === "/search/issues").length, 2);
+  await loadRepoMissions("reserve", "other");
+  assert.equal(requests.filter((x) => x.startsWith("/repos/")).length, 2);
+  assert.equal(requests.includes("/repos/reserve/other"), false);
+  assert.equal(requests.filter((x) => x === "/search/issues").length, 4);
 });
 it("backs off on a rate response, never treats a temporary outage as a closed issue", async () => {
   let n = 0;
@@ -505,7 +538,6 @@ it("a verified closure wins over a stale search result until a later explicit re
       return json({
         items: url.searchParams.get("q")?.includes("is:pr") ? [] : [{ ...fixture, state: "open" }],
       });
-    if (url.pathname.endsWith("/timeline")) return json([]);
     if (url.pathname.endsWith("/issues/9")) return json({ ...fixture, state });
     return json({ private: false });
   };

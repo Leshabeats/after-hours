@@ -33,8 +33,7 @@ globalThis.fetch = async (input, init) => {
       items: Array.from({ length: 40 }, (_, i) => issue(i + 1 + (pr ? 100 : 0), pr)),
       total_count: 40,
     };
-  } else if (url.pathname.endsWith("/timeline")) data = [];
-  else if (url.pathname.endsWith("/issues/500")) data = issue(500);
+  } else if (url.pathname.endsWith("/issues/500")) data = issue(500);
   else if (url.pathname === "/search/repositories") data = { items: [] };
   else
     data = {
@@ -91,7 +90,7 @@ try {
   if (process.argv.includes("--check")) {
     for (const row of results)
       assert.equal(row.requests, row.unique, row.name + " duplicated concurrent calls");
-    const budgets = { project: 43, "project-warm": 0, issue: 1, catalog: 11 };
+    const budgets = { project: 3, "project-warm": 0, issue: 1, catalog: 11 };
     for (const row of results)
       assert.ok(row.requests <= budgets[row.name], row.name + " exceeded the request budget");
     assert.equal(results[2].requests, 1);

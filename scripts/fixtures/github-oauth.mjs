@@ -82,7 +82,6 @@ globalThis.fetch = async (input, init) => {
           : [item, item, { ...item, number: 26, state: "closed" }],
       });
     }
-    if (url.pathname.endsWith("/timeline")) return Response.json([]);
     if (url.pathname === "/repos/smoke/claude/issues/9" && ++claudeChecks > 1) {
       const item = await (await offline(request)).json();
       return Response.json({ ...item, state: "closed" });

@@ -12,24 +12,6 @@ export function emptySliceMessage(
   return "В доступной выборке пусто.";
 }
 
-export type TimelineEvent = {
-  event?: string;
-  source?: {
-    issue?: {
-      pull_request?: { merged_at?: string | null } | null;
-    } | null;
-  } | null;
-};
-
-/** A cross-reference counts only when the pull request was merged. */
-export function issueClosedByMergedPull(events: readonly TimelineEvent[]) {
-  return events.some((event) => {
-    if (event.event !== "cross-referenced") return false;
-    const mergedAt = event.source?.issue?.pull_request?.merged_at;
-    return typeof mergedAt === "string" && mergedAt.length > 0;
-  });
-}
-
 export function freshSliceCaption(shown: number, total: number | null | undefined): string | null {
   if (total == null || !Number.isFinite(total) || total <= shown) return null;
   return `${shown} свежих из ${total}`;
