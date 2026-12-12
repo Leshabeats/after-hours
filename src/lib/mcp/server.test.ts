@@ -452,6 +452,74 @@ it("MCP shares only simultaneous anonymous public checks across clients", async 
   assert.equal(calls, 4);
 });
 
+async function joinAfterClosure(repo: ResearchRepo) {
+  let closed = false;
+  let unavailable = false;
+  const mission = async () => {
+    if (unavailable) throw new Error("GitHub unavailable");
+    return { ...task, closed };
+  };
+  const a = await client(repo, "owner", mission);
+  const b = await client(repo, "owner", mission);
+  const foreign = await client(repo, "reader", mission);
+  const start = (peer: typeof a, request_id: string) =>
+    peer.sdk.callTool({
+      name: "start_research",
+      arguments: { mission: task.missionId, request_id },
+    });
+  try {
+    const started = await start(a, randomUUID());
+    const run_id = (started.structuredContent as { run_id: string }).run_id;
+    closed = true;
+    const request = randomUUID();
+    const both = await Promise.all([start(b, request), start(a, randomUUID())]);
+    for (const joined of both)
+      assert.deepEqual(joined.structuredContent, {
+        run_id,
+        status: "in_progress",
+        already_active: true,
+      });
+    const denied = await start(foreign, request);
+    assert.ok(denied.isError);
+    assert.match(JSON.stringify(denied), /closed/);
+    assert.ok(!JSON.stringify(denied).includes(run_id));
+    await a.sdk.callTool({ name: "update_research", arguments: { run_id, status: "waiting" } });
+    const waiting = await start(b, randomUUID());
+    assert.deepEqual(waiting.structuredContent, {
+      run_id,
+      status: "waiting",
+      already_active: true,
+    });
+    const published = await a.sdk.callTool({
+      name: "submit_report",
+      arguments: { run_id, report },
+    });
+    assert.ok(!published.isError, JSON.stringify(published));
+    const refused = await start(b, randomUUID());
+    assert.ok(refused.isError);
+    assert.match(JSON.stringify(refused), /closed/);
+    unavailable = true;
+    const replay = await start(b, request);
+    assert.deepEqual(replay.structuredContent, {
+      run_id,
+      status: "completed",
+      already_active: true,
+    });
+  } finally {
+    await Promise.all([a, b, foreign].map((peer) => peer.sdk.close()));
+  }
+}
+
+it("a closed issue permits only an existing active MCP run and its retries", () =>
+  joinAfterClosure(createMemoryResearch()));
+postgresTest(
+  "PostgreSQL: joining an active run after closure survives publication and never starts another",
+  async (pool) => {
+    await joinAfterClosure(createPostgresResearch(pool));
+    assert.equal((await pool.query("SELECT count(*) FROM research_runs")).rows[0].count, 1);
+  },
+);
+
 it("MCP does not start a fresh run for a closed issue", async () => {
   const repo = createMemoryResearch();
   const peer = await client(repo, "owner", async () => ({ ...task, closed: true }));

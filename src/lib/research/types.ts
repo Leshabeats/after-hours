@@ -92,6 +92,8 @@ export type ResearchDelivery = {
   expectedRevision?: number;
   expectedJournalRevision?: string;
   requestStartedAt?: number;
+  /** A closed public task may rejoin active work but cannot create a new run. */
+  joinOnly?: boolean;
   threadId: string;
   missionId: string;
   owner: string;

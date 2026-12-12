@@ -278,7 +278,9 @@ function joinStart(latest: LatestMcpRun, delivery: ResearchDelivery) {
   return (
     latest.status === "in_progress" ||
     latest.status === "waiting" ||
-    (delivery.requestStartedAt !== undefined && latest.updatedAt > delivery.requestStartedAt)
+    (!delivery.joinOnly &&
+      delivery.requestStartedAt !== undefined &&
+      latest.updatedAt > delivery.requestStartedAt)
   );
 }
 
@@ -311,6 +313,9 @@ function planIngest(
       return { kind: "conflict" };
   }
 
+  // Both stores have resolved retries and active runs at this point. Keeping
+  // this guard here closes the race with completion during the GitHub lookup.
+  if (!existing && mode === "start" && delivery.joinOnly) return { kind: "conflict" };
   const hash = deliveryHash(delivery);
   if (existing && existing.deliveryHash === hash) {
     return { kind: "replay", run: cloneRun(existing) };

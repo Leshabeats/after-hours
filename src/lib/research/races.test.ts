@@ -47,6 +47,10 @@ async function checkOrdering(repo: ResearchRepo) {
   );
   const submitted = await repo.ingest(user, { ...task, status: "completed", report, at: 110 });
   assert.ok(submitted.ok && !submitted.replay);
+  // A closed-task lookup can return after completion. It may not create a run or bind the UUID.
+  const closed = { ...task, joinOnly: true, threadId: next, requestStartedAt: 104, at: 113 };
+  assert.deepEqual(await repo.ingest(user, closed, "start"), { ok: false, error: "conflict" });
+  assert.equal(await repo.readRun(user, next, "start"), null);
   // A fresh UUID already in flight when publication won the race joins the first run.
   const late = await repo.ingest(
     user,
@@ -171,6 +175,61 @@ postgresTest(
     const [again] = await journal.take(user, entry);
     assert.equal(again.researchStatus, undefined);
     assert.equal(again.status, "taken");
+  },
+);
+
+postgresTest(
+  "one-time device import reconnects only this user's active runs and preserves other device entries",
+  async (db) => {
+    const repo = createPostgresResearch(db);
+    const journal = createPostgresJournal(db);
+    await repo.ingest(user, task, "start");
+    const [first] = await journal.list(user);
+    assert.deepEqual(await journal.drop(user, first.id, first.revision), []);
+    await repo.ingest(user, { ...task, status: "waiting", at: 105 });
+    const other = { ...task, missionId: "example/project#22", number: 22, threadId: next };
+    await repo.ingest("reader", other, "start");
+    const entry = { ...first, id: first.id.toUpperCase(), status: "taken" as const, takenAt: 110 };
+    const second = {
+      ...entry,
+      id: other.missionId,
+      number: other.number,
+      url: "https://github.com/example/project/issues/22",
+      status: "shipped" as const,
+      takenAt: 109,
+    };
+    const historical = {
+      ...task,
+      missionId: "example/project#23",
+      number: 23,
+      threadId: "mcp_" + "e".repeat(48),
+    };
+    await repo.ingest(user, historical, "start");
+    await repo.ingest(user, { ...historical, status: "completed", report, at: 107 });
+    const [completed] = await journal.list(user);
+    await journal.drop(user, completed.id, completed.revision);
+    const local = [entry, first, second, { ...completed, status: "taken" as const }];
+    const results = await Promise.all([
+      journal.importIfEmpty(user, local),
+      journal.importIfEmpty(user, local),
+    ]);
+    assert.equal(results.filter((r) => r.imported).length, 1);
+    assert.deepEqual(results[0].entries, results[1].entries);
+    const rows = await journal.list(user);
+    assert.equal(rows.length, 3);
+    const restored = rows.find((r) => r.number === task.number)!;
+    assert.equal(restored.researchStatus, "waiting");
+    assert.equal(restored.status, "shipping");
+    assert.ok(restored.canInterrupt);
+    assert.notEqual(restored.revision, first.revision);
+    for (const row of rows.filter((r) => r.number !== task.number)) {
+      assert.equal(row.researchStatus, undefined);
+      assert.equal(row.canInterrupt, undefined);
+      assert.equal(row.status, row.number === other.number ? "shipped" : "taken");
+    }
+    assert.equal(await interruptFromJournal(db, repo, user, restored.id, restored.revision!), true);
+    assert.equal((await repo.readRun(user, task.threadId))?.status, "interrupted");
+    assert.equal((await repo.readRun("reader", other.threadId))?.status, "in_progress");
   },
 );
 

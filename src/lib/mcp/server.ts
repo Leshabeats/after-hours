@@ -92,13 +92,12 @@ export function createResearchServer(deps: McpDeps, userId: string) {
         });
       }
       const task = await loadMission(mission);
-      if (task.closed)
-        throw new Error("This issue or repository is closed. Select another open task.");
       const accepted = await repo.ingest(
         userId,
         {
           ...task,
           requestStartedAt,
+          joinOnly: task.closed,
           threadId: id,
           status: "in_progress",
           turns: [],
@@ -107,7 +106,11 @@ export function createResearchServer(deps: McpDeps, userId: string) {
         },
         "start",
       );
-      if (!accepted.ok) throw new Error("Cannot create research: " + accepted.error);
+      if (!accepted.ok) {
+        if (task.closed && accepted.error === "conflict")
+          throw new Error("This issue or repository is closed. Select another open task.");
+        throw new Error("Cannot create research: " + accepted.error);
+      }
       return result({
         run_id: accepted.run.threadId,
         status: accepted.run.status,

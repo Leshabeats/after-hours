@@ -231,10 +231,13 @@ export function createPostgresJournal(pool: Pool): JournalRepo {
         if (entries.length)
           await db.query(
             `
-          INSERT INTO journal (user_id,mission_id,owner,repo,number,title,kind,url,is_pr,status,taken_at)
-          SELECT $1,item.id,item.owner,item.repo,item.number,item.title,item.kind,item.url,item."isPr",item.status,item."takenAt"
+          INSERT INTO journal (user_id,mission_id,owner,repo,number,title,kind,url,is_pr,status,taken_at,research_run_id)
+          SELECT $1,item.id,item.owner,item.repo,item.number,item.title,item.kind,item.url,item."isPr",
+            CASE WHEN active.id IS NULL THEN item.status ELSE 'shipping' END,item."takenAt",active.id
           FROM jsonb_to_recordset($2::jsonb) AS item(id text,owner text,repo text,number integer,
             title text,kind text,url text,"isPr" boolean,status text,"takenAt" bigint)
+          LEFT JOIN latest_mcp_runs active ON active.user_id=$1 AND active.mission_key=lower(item.id)
+            AND active.status IN ('in_progress','waiting')
           WHERE NOT EXISTS(SELECT 1 FROM journal j WHERE j.user_id=$1 AND lower(j.mission_id)=lower(item.id))
           ON CONFLICT DO NOTHING`,
             [userId, JSON.stringify(uniqueEntries(entries))],
